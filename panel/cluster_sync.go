@@ -41,6 +41,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -314,6 +315,10 @@ type syncDeliverAns struct {
 	OK     bool   `json:"ok"`
 	Status string `json:"status,omitempty"` // ok | already
 	Error  string `json:"error,omitempty"`
+	// Retry: this hub could not hand the bundle over (no tunnel to that
+	// server, or the server did not take it from this hub); another hub that
+	// serves the same foreign server may.
+	Retry bool `json:"retry,omitempty"`
 }
 
 // syncPeerCall sends the bundle to a foreign server over the tunnel's Peer
@@ -410,6 +415,7 @@ func handleMeshDeliver(w http.ResponseWriter, r *http.Request) {
 	}
 	id, have, found := syncTunnelFor(req.Remote)
 	if !found {
+		ans.Retry = true
 		fail("this hub has no tunnel to " + req.Remote)
 		return
 	}
@@ -424,8 +430,12 @@ func handleMeshDeliver(w http.ResponseWriter, r *http.Request) {
 	data, err := syncPeerCall(id, map[string]string{"bundle": bundle, "name": name})
 	if err != nil {
 		msg := err.Error()
+		// Not taken at all (no Peer Link, never connected, or refused from this
+		// hub): join-hub did not run there, so another hub may try. A timeout is
+		// not retried: the foreign server may still be joining.
+		ans.Retry = errors.Is(err, errNoPeerLink) || strings.Contains(msg, "HTTP 404") || dialFailed(err)
 		if strings.Contains(msg, "HTTP 404") {
-			msg = "the foreign server " + req.Remote + " does not know this request: " + syncUpdateAdvice() + ", then try again"
+			msg = "the foreign server " + req.Remote + " did not take the request from this hub (it takes it from the Iran hubs it serves, once it runs this version): " + syncUpdateAdvice() + ", then try again"
 		}
 		fail(msg)
 		return
@@ -495,13 +505,13 @@ func meshCall(h HubPeer, secret, path string, in, out any, timeout time.Duration
 	meshSetSig(req.Header, secret, body)
 	resp, err := (&http.Client{Timeout: timeout}).Do(req)
 	if err != nil {
-		return fmt.Errorf("unreachable: %s", shortNetErr(err))
+		return meshUnreachable{err}
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
-		return errors.New("the other hub did not accept the request: " + syncUpdateAdvice() + ", or the hubs are not linked both ways")
+		return errMeshRefused
 	case resp.StatusCode != http.StatusOK:
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
 	}
@@ -509,6 +519,32 @@ func meshCall(h HubPeer, secret, path string, in, out any, timeout time.Duration
 		return fmt.Errorf("answer not trusted: %v", err)
 	}
 	return json.Unmarshal(data, out)
+}
+
+// meshUnreachable: the request to a hub failed before an answer came. It
+// keeps the network error, so a caller can tell "never connected" from "sent,
+// no answer in time".
+type meshUnreachable struct{ err error }
+
+func (e meshUnreachable) Error() string { return "unreachable: " + shortNetErr(e.err) }
+func (e meshUnreachable) Unwrap() error { return e.err }
+
+// errMeshRefused: the hub answered 404, it did not take the request.
+var errMeshRefused = errors.New("the other hub did not accept the request: " + syncUpdateAdvice() + ", or the hubs are not linked both ways")
+
+// dialFailed: the connection was never made, so the request never got there.
+// A timeout or a reset after connecting is not: the other side may be
+// running it.
+func dialFailed(err error) bool {
+	if err == nil {
+		return false
+	}
+	var oe *net.OpError
+	if errors.As(err, &oe) && oe.Op == "dial" {
+		return true
+	}
+	s := err.Error()
+	return strings.Contains(s, "connection refused") || strings.Contains(s, "no route to host") || strings.Contains(s, "network is unreachable")
 }
 
 // syncStep is what happened to one foreign server.
@@ -647,23 +683,22 @@ var syncRemove = func(id int) error {
 
 // syncGrePair picks the first inner address pair that neither this hub, the
 // other hub's tunnel nor the foreign server uses.
+//
+// A GRE pair is a /30: a pair is taken when any address in use falls in its
+// /30, not only when one of its two addresses is used (10.11.0.5 and 10.11.0.6
+// on another tunnel are a different /30, 10.11.0.1 is not).
 func syncGrePair(used []string, avoid ...string) (string, string) {
-	taken := map[string]bool{}
-	for _, a := range append(append([]string{}, used...), avoid...) {
-		if a != "" {
-			taken[a] = true
-		}
+	return greFreePair(append(append([]string{}, used...), avoid...))
+}
+
+// gre30 is the /30 network of an IPv4 address ("10.11.0.2" -> "10.11.0.0"),
+// "" for anything else.
+func gre30(a string) string {
+	ip := net.ParseIP(strings.TrimSpace(strings.SplitN(a, "/", 2)[0])).To4()
+	if ip == nil {
+		return ""
 	}
-	pairs := [][2]string{{defaultIranGRE, defaultForeignGRE}}
-	for k := 1; k <= 89; k++ {
-		pairs = append(pairs, [2]string{fmt.Sprintf("10.1%d.0.2", k), fmt.Sprintf("10.1%d.0.1", k)})
-	}
-	for _, p := range pairs {
-		if !taken[p[0]] && !taken[p[1]] {
-			return p[0], p[1]
-		}
-	}
-	return "", ""
+	return ip.Mask(net.CIDRMask(30, 32)).String()
 }
 
 func syncPortsText(t syncTunnel) string {
@@ -710,6 +745,7 @@ func runHubSync(c ClusterConfig, hub HubPeer, both bool) error {
 		return fmt.Errorf("%s has no tunnel to copy", hubLabel(hub))
 	}
 	known := syncKnownRemotes()
+	greTaken := syncOtherHubsGre(c, hub, list.Tunnels)
 	step := func(t syncTunnel, state, detail string) {
 		syncUpdate(func(s *syncState) {
 			s.Steps = append(s.Steps, syncStep{Name: syncName(t), Remote: t.Remote, State: state, Detail: detail})
@@ -724,7 +760,7 @@ func runHubSync(c ClusterConfig, hub HubPeer, both bool) error {
 			step(t, "failed", hubLabel(hub)+" does not know the ports of this tunnel right now: is the foreign server connected to it? Press the button again when it is")
 			continue
 		}
-		if detail, err := syncOne(c, hub, t); err != nil {
+		if detail, err := syncOne(c, hub, t, greTaken[t.Remote]...); err != nil {
 			step(t, "failed", err.Error())
 		} else {
 			known[t.Remote] = true
@@ -805,6 +841,7 @@ func syncAskPull(c ClusterConfig, hub HubPeer, theirVersion string) {
 		return
 	}
 	deadline := time.Now().Add(syncPullWait)
+	progress := 0 // steps the other hub has finished: each one moves the deadline
 	misses := 0
 	var lost time.Time // since when the peer shows another copy than the asked one
 	for time.Now().Before(deadline) {
@@ -829,6 +866,15 @@ func syncAskPull(c ClusterConfig, hub HubPeer, theirVersion string) {
 			continue
 		}
 		lost = time.Time{}
+		if len(st.Steps) > progress {
+			// A copy of 6-7 foreign servers can take longer than syncPullWait
+			// (each one may wait minutes for its foreign server to join): wait
+			// as long as it keeps finishing tunnels.
+			progress = len(st.Steps)
+			if d := time.Now().Add(syncPullWait); d.After(deadline) {
+				deadline = d
+			}
+		}
 		syncUpdate(func(s *syncState) { s.Other = st.Steps })
 		if !st.Running {
 			if st.Error != "" {
@@ -875,7 +921,7 @@ func handleMeshSyncState(w http.ResponseWriter, r *http.Request) {
 
 // syncOne makes this hub's tunnel to one foreign server and has the foreign
 // server join this hub. It leaves nothing behind when it fails.
-func syncOne(c ClusterConfig, hub HubPeer, t syncTunnel) (string, error) {
+func syncOne(c ClusterConfig, hub HubPeer, t syncTunnel, greAvoid ...string) (string, error) {
 	if t.Remote == "" || len(t.Ports) == 0 {
 		return "", errors.New("the other hub's tunnel has no address or ports")
 	}
@@ -894,11 +940,15 @@ func syncOne(c ClusterConfig, hub HubPeer, t syncTunnel) (string, error) {
 		body.FRPTransport = t.FRPTransport
 		body.Transport = ""
 	}
-	if !plan.Exists && len(plan.Peers) == 0 {
-		body.Role = "iran" // a hub with no tunnel yet: this is its first
-	}
+	// Always an added peer, also for the first tunnel of a hub that has none:
+	// hashem.sh gives it the first tunnel's names and, unlike a first tunnel
+	// made with "iran", records its ports in peers.json. A first FRP tunnel's
+	// ports live only on the foreign server, so the next copy on the same
+	// ports saw no clash, made no failover pool, and its relay could not take
+	// the ports the first one held: with many foreign servers on the same
+	// ports only the first one carried users.
 	if t.Engine != "backhaul" {
-		body.LocalGre, body.PeerGre = syncGrePair(plan.GreUsed, t.LocalGre, t.PeerGre)
+		body.LocalGre, body.PeerGre = syncGrePair(plan.GreUsed, append([]string{t.LocalGre, t.PeerGre}, greAvoid...)...)
 		if body.LocalGre == "" {
 			return "", errors.New("no free GRE address pair")
 		}
@@ -922,14 +972,7 @@ func syncOne(c ClusterConfig, hub HubPeer, t syncTunnel) (string, error) {
 		}
 		return "", fmt.Errorf("could not make the tunnel here: %v", err)
 	}
-	var ans syncDeliverAns
-	sealed, derr := syncSeal(c.Secret, bundle)
-	if derr == nil {
-		derr = meshCall(hub, c.Secret, "/deliver", syncDeliverReq{ID: c.NodeID, Remote: t.Remote, Bundle: sealed, Name: hubShortName(c)}, &ans, syncDeliverTO+10*time.Second)
-	}
-	if derr == nil && !ans.OK {
-		derr = errors.New(ans.Error)
-	}
+	ans, derr := syncDeliver(c, hub, t.Remote, bundle)
 	if derr == nil && ans.Status == "already" {
 		// The foreign server already serves an Iran hub with this address, from an
 		// older join: it would keep dialing that one, never the tunnel just made
@@ -943,6 +986,108 @@ func syncOne(c ClusterConfig, hub HubPeer, t syncTunnel) (string, error) {
 		return "", fmt.Errorf("the foreign server did not join (%v); the tunnel made here was removed again", derr)
 	}
 	return "tunnel made, foreign server joined", nil
+}
+
+// syncDeliver hands the bundle to the foreign server remote. A foreign
+// server takes "serve this hub too" only from an Iran hub it already serves
+// (an older one only from its first hub), so when the asked hub cannot hand
+// it over, every other linked hub is tried in turn.
+func syncDeliver(c ClusterConfig, hub HubPeer, remote, bundle string) (syncDeliverAns, error) {
+	sealed, err := syncSeal(c.Secret, bundle)
+	if err != nil {
+		return syncDeliverAns{}, err
+	}
+	req := syncDeliverReq{ID: c.NodeID, Remote: remote, Bundle: sealed, Name: hubShortName(c)}
+	var up, down []HubPeer
+	meshMu.Lock()
+	for _, h := range loadClusterConfig().Hubs { // fresh: hubs met while this copy runs count too
+		if h.ID == hub.ID || h.ID == c.NodeID {
+			continue
+		}
+		if st := meshState[h.ID]; st != nil && !st.Up {
+			down = append(down, h) // last: a hub that does not answer costs a timeout
+		} else {
+			up = append(up, h)
+		}
+	}
+	meshMu.Unlock()
+	order := append(append([]HubPeer{hub}, up...), down...)
+	var first error
+	for i, h := range order {
+		var ans syncDeliverAns
+		err := meshCall(h, c.Secret, "/deliver", req, &ans, syncDeliverCallTO)
+		if err == nil && ans.OK {
+			return ans, nil
+		}
+		// Another hub is asked only when this one surely did not hand the
+		// bundle over: two join-hub runs on one foreign server would race.
+		var retry bool
+		if err != nil {
+			retry = errors.Is(err, errMeshRefused) || dialFailed(err)
+		} else {
+			retry = ans.Retry || syncDeliverRetryText(ans.Error)
+		}
+		if err == nil {
+			err = errors.New(ans.Error)
+		}
+		if i > 0 {
+			err = fmt.Errorf("%s: %v", hubLabel(h), err)
+		}
+		if first == nil {
+			first = err
+		}
+		if !retry {
+			return ans, err // the foreign server ran join-hub and it failed: no other hub would do better
+		}
+	}
+	return syncDeliverAns{}, first
+}
+
+// syncDeliverCallTO is how long a hub has to hand a bundle over (a var for tests).
+var syncDeliverCallTO = syncDeliverTO + 10*time.Second
+
+// syncDeliverRetryText: an answer of a hub from before Retry that still means
+// "not handed over".
+func syncDeliverRetryText(msg string) bool {
+	return strings.Contains(msg, "has no tunnel to") || strings.Contains(msg, "does not know this request")
+}
+
+// syncOtherHubsGre is, per foreign server, the GRE addresses the other linked
+// hubs (all but hub, whose list is want) use with it, so a copy never takes a
+// pair the foreign server already has for another hub. Best effort: a hub
+// that does not answer is left out (the foreign server then dials this hub on
+// its public address).
+func syncOtherHubsGre(c ClusterConfig, hub HubPeer, want []syncTunnel) map[string][]string {
+	out := map[string][]string{}
+	add := func(ts []syncTunnel) {
+		for _, t := range ts {
+			for _, a := range []string{t.LocalGre, t.PeerGre} {
+				if a != "" {
+					out[t.Remote] = append(out[t.Remote], a)
+				}
+			}
+		}
+	}
+	add(want)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, h := range c.Hubs {
+		if h.ID == hub.ID || h.ID == c.NodeID {
+			continue
+		}
+		wg.Add(1)
+		go func(h HubPeer) {
+			defer wg.Done()
+			var l syncList
+			if meshCall(h, c.Secret, "/tunnels", map[string]string{"id": c.NodeID}, &l, syncListTO) == nil {
+				mu.Lock()
+				add(l.Tunnels)
+				mu.Unlock()
+			}
+		}(h)
+	}
+	wg.Wait()
+	return out
 }
 
 func hubShortName(c ClusterConfig) string {

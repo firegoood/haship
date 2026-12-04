@@ -80,6 +80,7 @@ lines in the Logs tab. `HTTP 0` means the code is a log annotation, not an HTTP 
 | `E-UPDATE-08` | 400 | invalid update channel | Channel must be stable or dev. |
 | `E-UPDATE-09` | 500 | new version did not start (rolled back) | The panel went back to the previous version. Check the Logs tab, then try again or pick another version. |
 | `E-UPDATE-10` | 500 | FRP was not upgraded (old FRP kept) | The download failed, a config did not pass the new FRP's check, or a service did not come back. Run hashem cores-upgrade on the server to see which. |
+| `E-UPDATE-11` | 400 | cannot update the other servers | Pick linked Iran hubs or foreign servers of this server's tunnels that answer; only one such update runs at a time. |
 
 ## E-GRE-xx — GRE interface and ping diagnostics
 
@@ -238,6 +239,23 @@ lines in the Logs tab. `HTTP 0` means the code is a log annotation, not an HTTP 
 | --- | --- | --- | --- |
 | `E-SPOOF-01` | 400 | the spoof bundle could not be made | Fill in what the message names in the Spoof form, then make the bundle again. |
 
+## E-G6-xx — G6
+
+| Code | HTTP | Meaning | What to do |
+| --- | --- | --- | --- |
+| `E-G6-01` | 400 | the IPv6 GRE Forward request is not valid | Fix what the message names and try again. |
+| `E-G6-02` | 500 | the IPv6 GRE Forward link could not be brought up here | The message names the step that failed; nothing of the link is left up on this server. |
+| `E-G6-03` | 404 | no such IPv6 GRE Forward link | Reload the page: the link was removed. |
+| `E-G6-04` | 502 | the other panel did not answer | Both panels must run this version or newer, and the other one must answer over IPv6 or IPv4. |
+
+## E-DANGER-xx — DANGER
+
+| Code | HTTP | Meaning | What to do |
+| --- | --- | --- | --- |
+| `E-DANGER-01` | 400 | not confirmed | Type DELETE ALL TUNNELS in the box, exactly, to remove every tunnel. |
+| `E-DANGER-02` | 403 | wrong password | Enter this panel's login password to remove every tunnel. |
+| `E-DANGER-03` | 409 | already removing the tunnels | A reset is running: wait for it to finish. |
+
 ## E-LIC-xx — LIC
 
 | Code | HTTP | Meaning | What to do |
@@ -304,7 +322,7 @@ lines in the Logs tab. `HTTP 0` means the code is a log annotation, not an HTTP 
 | `E-CLUSTER-01` | 400 | bad cluster request | Reload the page and try again. |
 | `E-CLUSTER-02` | 400 | invalid cluster value | Check the port (1-65535), protocol (tcp, udp, both), mode, weight (1-100) and priority (0-1000). |
 | `E-CLUSTER-03` | 409 | the port is already used | Pick a port that is not another pool, the panel port or a tunnel's control port. |
-| `E-CLUSTER-04` | 400 | unknown tunnel | Use a tunnel of this server: 0 is the main tunnel, N is peer N (Tunnel tab). |
+| `E-CLUSTER-04` | 400 | unknown tunnel | Use a tunnel of this server: 0 is the tunnel made in Setup, N is peer N (Tunnel tab). |
 | `E-CLUSTER-05` | 404 | no such pool or hub | Reload the Cluster tab: it may have been removed already. |
 | `E-CLUSTER-06` | 500 | cannot save cluster.json | Check that /etc/gre-panel is writable (disk full or read-only?). |
 | `E-CLUSTER-07` | 400 | invalid code or bundle | Copy the whole code again: hc1_ for an Iran hub, hsh1_/bh1_/gh1_ for a tunnel bundle. |
@@ -321,4 +339,14 @@ lines in the Logs tab. `HTTP 0` means the code is a log annotation, not an HTTP 
 | `E-ACCESS-02` | 401 | current password is incorrect | Verify your current password before changing access settings. |
 | `E-ACCESS-03` | 409 | port conflict detected | The requested port is reserved or used by a tunnel/proxy. Pick a free port. |
 
-Total: 170 codes.
+## E-TG-xx — TG
+
+| Code | HTTP | Meaning | What to do |
+| --- | --- | --- | --- |
+| `E-TG-01` | 502 | telegram bot cannot reach Telegram | Check the bot token and the route in Settings → Telegram bot. On the automatic route a blocked server goes through its tunnels: the foreign server's panel must be running. Each server needs a bot of its own. |
+| `E-TG-02` | 502 | telegram bot message not sent | Telegram refused or could not be reached: see the detail. |
+| `E-TG-03` | 500 | telegram bot update failed | An internal error while answering a Telegram message: see the detail. |
+| `E-TG-04` | 400 | bad telegram bot request | Check the request parameters. |
+| `E-TG-05` | — | one Telegram bot | Informational: the bot and the watchdog's alerts are one bot now; the other token is no longer used. |
+
+Total: 183 codes.

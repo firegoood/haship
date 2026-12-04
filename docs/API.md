@@ -63,6 +63,7 @@ Request and response bodies are defined by the handlers named below in `panel/`.
 | `GET` | `/api/customers/export.csv` | session | `handleCustomersExport` |
 | `GET` | `/api/customers/history` | session | `handleCustomersHistory` |
 | `GET` | `/api/customers/kit` | session | `handleCustomersKit` |
+| `POST` | `/api/danger/reset-tunnels` | session + CSRF | `handleDangerResetTunnels` |
 | `GET` | `/api/dashboard` | session | `handleDashboard` |
 | `GET` | `/api/dial` | session | `handleDialGet` |
 | `POST` | `/api/dial` | session + CSRF | `handleDialPost` |
@@ -71,6 +72,8 @@ Request and response bodies are defined by the handlers named below in `panel/`.
 | `GET` | `/api/doctor/extra` | session | `handleDoctorExtraGet` |
 | `GET` | `/api/errors` | session | `handleErrors` |
 | `GET` | `/api/fleet` | session | `handleFleet` |
+| `GET` | `/api/g6fwd` | session | `handleG6Get` |
+| `POST` | `/api/g6fwd` | session + CSRF | `handleG6Post` |
 | `GET` | `/api/health` | none | `handleHealth` |
 | `GET` | `/api/history` | session | `handleHistoryGet` |
 | `GET` | `/api/license` | session | `handleLicenseGet` |
@@ -109,6 +112,7 @@ Request and response bodies are defined by the handlers named below in `panel/`.
 | `GET` | `/api/peer/swap-request` | peer secret (or session) | `handlePeerSwapRequestGet` |
 | `POST` | `/api/peer/swap-request` | peer secret (or session) | `handlePeerSwapRequest` |
 | `GET` | `/api/peer/swap-status` | peer secret (or session) | `handlePeerSwapStatus` |
+| `POST` | `/api/peer/update` | peer secret (or session) | `handlePeerUpdate` |
 | `GET` | `/api/peer/wrap-request` | peer secret (or session) | `handlePeerWrapStatus` |
 | `POST` | `/api/peer/wrap-request` | peer secret (or session) | `handlePeerWrapRequest` |
 | `GET` | `/api/peers` | session | `handlePeersGet` |
@@ -142,6 +146,8 @@ Request and response bodies are defined by the handlers named below in `panel/`.
 | `GET` | `/api/suggest` | session | `handleSuggest` |
 | `GET` | `/api/support` | session | `handleSupport` |
 | `POST` | `/api/support` | session + CSRF | `handleSupport` |
+| `GET` | `/api/telegram-bot` | session | `handleTGBotGet` |
+| `POST` | `/api/telegram-bot` | session + CSRF | `handleTGBotPost` |
 | `GET` | `/api/term/allowlist` | session | `handleTermAllowGet` |
 | `POST` | `/api/term/allowlist` | session + CSRF | `handleTermAllowPost` |
 | `POST` | `/api/term/enable` | session + CSRF | `handleTermEnable` |
@@ -168,6 +174,8 @@ Request and response bodies are defined by the handlers named below in `panel/`.
 | `POST` | `/api/update/channel` | session + CSRF | `handleUpdateChannelPost` |
 | `POST` | `/api/update/kind` | session + CSRF | `handleUpdateKind` |
 | `GET` | `/api/update/peer` | session | `handleUpdatePeer` |
+| `GET` | `/api/update/remote` | session | `handleRemoteUpdateGet` |
+| `POST` | `/api/update/remote` | session + CSRF | `handleRemoteUpdatePost` |
 | `GET` | `/api/version` | session | `handleVersion` |
 | `GET` | `/api/watchdog` | session | `handleWatchdogGet` |
 | `POST` | `/api/watchdog` | session + CSRF | `handleWatchdogPost` |
@@ -177,4 +185,4 @@ Request and response bodies are defined by the handlers named below in `panel/`.
 | `POST` | `/api/xray` | session + CSRF | `handleXrayPost` |
 | `GET` | `/metrics` | none | `handleMetrics` |
 
-Total: 153 routes.
+Total: 161 routes.

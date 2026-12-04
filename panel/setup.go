@@ -291,20 +291,76 @@ func currentIranBundle() (string, string) {
 
 func handleSetupGet(w http.ResponseWriter, r *http.Request) {
 	st := currentLocal()
+	plan := buildSetupPlan("", 0)
+	iranGre, foreignGre := greSetupPair(st, plan.GreUsed)
 	resp := map[string]any{
 		"local_public":  detectPublicIP(),
 		"local_public6": detectPublicIP6(),
-		"iran_gre":      defaultIranGRE,
-		"foreign_gre":   defaultForeignGRE,
+		"iran_gre":      iranGre,
+		"foreign_gre":   foreignGre,
+		"gre_used":      plan.GreUsed, // for the next tunnel's suggested pair
 		"frp_port":      randomFrpPort(),
 		"role_guess":    st.Role,
 		"exists":        tunnelExists(),
+		"others":        len(loadPeers()) + len(readJoinedHubs()), // tunnels next to the first one
 	}
 	if bStr, tok := currentIranBundle(); bStr != "" {
 		resp["bundle"] = bStr
 		resp["token"] = tok
 	}
 	writeJSON(w, resp)
+}
+
+// greSetupPair is the pair Setup shows: the first tunnel's own when it has
+// one, else a free one.
+func greSetupPair(st tunnelStatus, used []string) (iran, foreign string) {
+	if st.Gre.Exists && st.Gre.Inner != "" {
+		mine, other := strings.SplitN(st.Gre.Inner, "/", 2)[0], grePeerInner(st.Gre.Inner)
+		if strings.Contains(st.Role, "foreign") {
+			return other, mine
+		}
+		return mine, other
+	}
+	if iran, foreign = greFreePair(used); iran == "" {
+		return defaultIranGRE, defaultForeignGRE
+	}
+	return iran, foreign
+}
+
+// greClash says why a new tunnel cannot have these inner addresses: not the two
+// ends of one /30, or another tunnel of this server is in it.
+func greClash(body setupRequest) string {
+	ft := firstTunnelInfo()
+	// the pair a first tunnel has now stays allowed, whatever its shape
+	own := body.Role != "add-peer" && ft.Exists && ft.LocalGre == body.LocalGre
+	if !own && !grePairOK(body.LocalGre, body.PeerGre) {
+		return fmt.Sprintf("the GRE addresses %s and %s are not the two ends of one /30 (as 10.11.0.2 and 10.11.0.1)", body.LocalGre, body.PeerGre)
+	}
+	if body.Role == "foreign" {
+		for _, h := range readJoinedHubs() {
+			if !h.noGre() && greOverlap(body.LocalGre, []string{h.IranGre}) != "" {
+				return fmt.Sprintf("GRE address %s is used by the Iran hub %q — make the tunnel on the Iran server with another pair", body.LocalGre, h.Name)
+			}
+		}
+		return ""
+	}
+	base := -1
+	peers := loadPeers()
+	if body.Role == "iran" { // Setup replaces the first tunnel: its own pair is free
+		if p := basePeer(peers); p != nil {
+			base = p.ID
+		}
+	} else if ft.Exists && basePeer(peers) == nil {
+		if greOverlap(body.LocalGre, []string{ft.LocalGre, ft.PeerGre}) != "" {
+			return fmt.Sprintf("GRE address %s is the first tunnel's — pick another pair", body.LocalGre)
+		}
+	}
+	for _, p := range peers {
+		if p.ID != base && greOverlap(body.LocalGre, []string{p.LocalGre, p.PeerGre}) != "" {
+			return fmt.Sprintf("GRE address %s is tunnel %q's — pick another pair", body.LocalGre, p.Name)
+		}
+	}
+	return ""
 }
 
 func tunnelExists() bool {
@@ -685,6 +741,51 @@ func handleSetupPost(w http.ResponseWriter, r *http.Request) {
 		} else if clash != "" {
 			writeAPIError(w, r, "E-PEER-02", "port "+clash+" is already served by another tunnel — pick a different port")
 			return
+		}
+	}
+
+	// Setup makes the first tunnel next to the others there are (the first one
+	// was removed, or is being replaced): the same checks as for one more
+	if len(loadPeers()) > 0 && body.Role == "iran" {
+		base := mainTunnelID
+		if p := basePeer(loadPeers()); p != nil {
+			base = p.ID
+		}
+		if clash := peerDuplicateIPClash(body.RemotePub, base); clash != "" {
+			writeAPIError(w, r, "E-PEER-08", "Foreign IP is already used by tunnel '"+clash+"' — you cannot add multiple tunnels to the exact same server")
+			return
+		}
+		if clash := peerPortClash(ports, base); clash != "" {
+			writeAPIError(w, r, "E-PEER-02", "port "+clash+" is already served by another tunnel — pick a different port")
+			return
+		}
+		for _, p := range loadPeers() {
+			if p.ID == base {
+				continue
+			}
+			if p.FrpPort == body.FrpPort {
+				writeAPIError(w, r, "E-SETUP-07", fmt.Sprintf("control port %d is tunnel %q's — pick another", body.FrpPort, p.Name))
+				return
+			}
+		}
+	}
+	if body.Engine != "backhaul" {
+		if why := greClash(body); why != "" {
+			writeAPIError(w, r, "E-SETUP-05", why)
+			return
+		}
+	}
+	// the same on a foreign server that serves other Iran hubs; with no first
+	// one this makes one more hub, which is Cluster like joining it
+	if hubs := readJoinedHubs(); len(hubs) > 0 && body.Role == "foreign" {
+		if !hasFirstTunnel(localStatus()) && proRequired(w, r, "cluster", "Serving several Iran hubs") {
+			return
+		}
+		for _, h := range hubs {
+			if h.IranPub == body.RemotePub {
+				writeAPIError(w, r, "E-PEER-08", "this server already serves the Iran hub "+h.IranPub+" ("+h.Name+")")
+				return
+			}
 		}
 	}
 

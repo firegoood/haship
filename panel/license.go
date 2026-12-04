@@ -296,9 +296,11 @@ const (
 	proLimits      = "limits"
 	proCustomers   = "customers"
 	proAutopilot   = "autopilot"
+	proTelegramBot = "telegram_bot"
+	proG6Fwd       = "g6fwd" // IPv6 GRE Forward (g6fwd*.go)
 )
 
-var proFeatures = []string{proPathTest, proBackhaul, proDiagnostics, proPerformance, proWatchdog, proBenchmark, proSpoof, proXray, proLimits, proCustomers, proAutopilot}
+var proFeatures = []string{proPathTest, proBackhaul, proDiagnostics, proPerformance, proWatchdog, proBenchmark, proSpoof, proXray, proLimits, proCustomers, proAutopilot, proTelegramBot, proG6Fwd}
 
 func hasPro(feature string) bool {
 	if HasFeature(feature) || HasFeature("bagher") || HasFeature("frp_ssh") {

@@ -70,8 +70,15 @@ func parseCarrierChoice(id string) (carrierChoice, error) {
 		if !backhaulTransportOK(t) {
 			return carrierChoice{}, fmt.Errorf("unknown Backhaul transport %q: want one of %s", t, strings.Join(backhaulTransports, ", "))
 		}
+	case "g6fwd":
+		if t == "" {
+			t = "ip6gre"
+		}
+		if t != "ip6gre" {
+			return carrierChoice{}, fmt.Errorf("IPv6 GRE Forward has one transport: ip6gre")
+		}
 	default:
-		return carrierChoice{}, fmt.Errorf("unknown carrier %q: want frp:<transport>, backhaul:<transport> or gre-backhaul:<transport>", id)
+		return carrierChoice{}, fmt.Errorf("unknown carrier %q: want frp:<transport>, backhaul:<transport>, gre-backhaul:<transport> or g6fwd", id)
 	}
 	return carrierChoice{Engine: e, Transport: t}, nil
 }
@@ -116,11 +123,6 @@ func resolveSwapTunnel(id int) (swapTunnel, error) {
 		return swapTunnel{}, errSwapForeign
 	}
 	if id <= 0 {
-		// A hub with only per-peer units shows that peer as its "main" card.
-		if m := perPeerUnitRe.FindStringSubmatch(st.FrpSvc); m != nil {
-			n, _ := strconv.Atoi(m[1])
-			return resolveSwapTunnel(n)
-		}
 		if !isMainUnit(st.FrpSvc) {
 			return swapTunnel{}, fmt.Errorf("no tunnel on this server yet")
 		}
@@ -144,7 +146,10 @@ func resolveSwapTunnel(id int) (swapTunnel, error) {
 }
 
 func mainSwapTunnel(st tunnelStatus, legacy *peerRecord) swapTunnel {
-	t := swapTunnel{ID: 0, Name: xrayOr(linkLabel("main"), "Main tunnel"), Main: true, rec: legacy}
+	t := swapTunnel{ID: 0, Name: firstTunnelName(st.RemotePub), Main: true, rec: legacy}
+	if legacy != nil && legacy.Name != "" {
+		t.Name = legacy.Name
+	}
 	t.Port = st.BindPort
 	if t.Port <= 0 {
 		t.Port = st.FrpPort
@@ -438,11 +443,12 @@ func updatePeerRecord(id int, fn func(p *peerRecord)) error {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return err
 	}
-	var peers []peerRecord
-	if raw, ok := doc["peers"]; ok {
-		if err := json.Unmarshal(raw, &peers); err != nil {
-			return err
-		}
+	peers, skipped, err := decodePeers(data)
+	if err != nil {
+		return err
+	}
+	if len(skipped) > 0 { // writing would drop them
+		return fmt.Errorf("peers.json has records that cannot be read: %s", strings.Join(skipped, "; "))
 	}
 	found := false
 	for i := range peers {
@@ -463,7 +469,7 @@ func updatePeerRecord(id int, fn func(p *peerRecord)) error {
 	if err != nil {
 		return err
 	}
-	if err := writeTokenFile(peersFile(), append(out, '\n')); err != nil {
+	if err := savePeersFile(append(out, '\n')); err != nil {
 		return err
 	}
 	invalidatePeerIfsCache()
@@ -671,6 +677,8 @@ func carrierLabel(c carrierChoice) string {
 		return "GRE + FRP (" + c.Transport + ")"
 	case "gre-backhaul":
 		return "Backhaul over GRE (" + c.Transport + ")"
+	case "g6fwd":
+		return "IPv6 GRE Forward"
 	}
 	return "Backhaul (" + c.Transport + ")"
 }
@@ -772,6 +780,15 @@ func handlePeerSwapStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"swap": s, "engine": st.Engine, "transport": st.Transport, "ports": st.ProxyPorts})
 }
 
+// g6TunnelRemote6 is the public IPv6 this server knows for tunnel t's
+// foreign server ("" when none).
+func g6TunnelRemote6(t swapTunnel) string {
+	if t.Main {
+		return loadPeerConfig().PeerIP6
+	}
+	return loadTunnelLinks()[t.ID].PublicIP6
+}
+
 // ---- reaching a tunnel's foreign panel ----
 
 var errNoPeerLink = errors.New("no Peer Link to the foreign server")
@@ -802,6 +819,7 @@ type tunnelLink struct {
 	TLSPin     string `json:"tls_pin,omitempty"`
 	Seen       string `json:"seen,omitempty"`
 	FrpVersion string `json:"frp_version,omitempty"` // the frp that server runs, as it last said
+	PublicIP6  string `json:"public_ip6,omitempty"`  // the foreign server's public IPv6 (the channel tries it when IPv4 fails)
 }
 
 func tunnelLinksPath() string { return filepath.Join(configDir, "tunnel_links.json") }
@@ -841,13 +859,11 @@ func pruneTunnelLinks() {
 	keep := map[int]bool{}
 	data, err := os.ReadFile(peersFile())
 	if err == nil {
-		var v struct {
-			Peers []peerRecord `json:"peers"`
-		}
-		if json.Unmarshal(data, &v) != nil {
+		recs, skipped, derr := decodePeers(data)
+		if derr != nil || len(skipped) > 0 { // unknown ids: forget nothing
 			return
 		}
-		for _, p := range v.Peers {
+		for _, p := range recs {
 			keep[p.ID] = true
 		}
 	} else if !os.IsNotExist(err) {
@@ -883,7 +899,7 @@ func pruneTunnelLinks() {
 func tunnelPeerBases(t swapTunnel, l tunnelLink) []string {
 	var hosts []string
 	seenH := map[string]bool{}
-	for _, h := range []string{t.PeerGre, l.InternalIP, t.RemotePub, l.PublicIP} {
+	for _, h := range []string{t.PeerGre, l.InternalIP, t.RemotePub, l.PublicIP, l.PublicIP6} {
 		if h = CleanHost(h); h != "" && !seenH[h] {
 			seenH[h] = true
 			hosts = append(hosts, h)
@@ -940,6 +956,12 @@ func tunnelPinnedTLS(id int, pin string) *tls.Config {
 }
 
 func tunnelPeerCall(t swapTunnel, method, path string, payload any, timeout time.Duration) ([]byte, error) {
+	return tunnelPeerCallOpts(t, method, path, payload, timeout, false)
+}
+
+// tunnelPeerCallOpts is tunnelPeerCall; prefer6 tries the foreign server's
+// IPv6 first.
+func tunnelPeerCallOpts(t swapTunnel, method, path string, payload any, timeout time.Duration, prefer6 bool) ([]byte, error) {
 	var body []byte
 	if payload != nil {
 		var err error
@@ -982,7 +1004,11 @@ func tunnelPeerCall(t swapTunnel, method, path string, payload any, timeout time
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	dead := map[string]bool{}
 	// an address that did not connect lately goes last (peerreach.go)
-	for _, base := range peerOrderURLs(tunnelPeerBases(t, l)) {
+	bases := peerOrderURLs(tunnelPeerBases(t, l))
+	if prefer6 {
+		bases = peerPrefer6(bases)
+	}
+	for _, base := range bases {
 		host := base
 		if i := strings.Index(base, "://"); i >= 0 {
 			host = base[i+3:]
@@ -1070,7 +1096,7 @@ func requireTunnelSecretHidden(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if got != "" {
-			LogSecurityAudit("peer_auth_rejected", "peer", ClientIP(r), "path="+r.URL.Path)
+			peerAuthRejected("peer_auth_rejected", r, "the secret matches neither this server's Peer Link nor a tunnel token here: the other server's tunnel was removed or set up again on this side")
 		}
 		http.NotFound(w, r)
 	}
@@ -1094,11 +1120,15 @@ func tunnelHandshake(w http.ResponseWriter, id int, req PeerHandshakeRequest) {
 		if v := cleanFrpVersion(req.FrpVersion); v != "" {
 			l.FrpVersion = v
 		}
+		if validPublicIP(req.PublicIP6, 6) {
+			l.PublicIP6 = req.PublicIP6
+		}
 		l.Seen = time.Now().Format(time.RFC3339)
 	})
 	writeJSON(w, map[string]any{
 		"status": "ok", "role": "master", "version": panelVersion, "timestamp": time.Now().Unix(),
 		"base_path": strings.Trim(cfg.BasePath, "/"), "panel_port": cfg.Port, "frp_version": localFrpVersion(),
+		"public_ip6": detectPublicIP6Cached(),
 	})
 }
 
@@ -1272,6 +1302,12 @@ func waitLinked(t swapTunnel, to carrierChoice, wait time.Duration, askForeign b
 }
 
 func startSwap(t swapTunnel, to carrierChoice, manual bool) (*swapJob, error) {
+	return startSwapWith(t, to, manual, []string{"foreign", "local", "verify"}, func(j *swapJob) { runSwap(j, t, to, manual) })
+}
+
+// startSwapWith starts a swap job of tunnel t with the given steps and runs
+// run in the background (the IPv6 GRE Forward swap has steps of its own).
+func startSwapWith(t swapTunnel, to carrierChoice, manual bool, steps []string, run func(j *swapJob)) (*swapJob, error) {
 	swapJobsMu.Lock()
 	if j := swapJobs[t.ID]; j != nil && j.State == "running" {
 		swapJobsMu.Unlock()
@@ -1286,12 +1322,12 @@ func startSwap(t swapTunnel, to carrierChoice, manual bool) (*swapJob, error) {
 	now := time.Now()
 	j := &swapJob{ID: t.ID, Name: t.Name, From: t.Current.ID(), To: to.ID(), Manual: manual, State: "running",
 		Started: now.Format(time.RFC3339), started: now}
-	for _, k := range []string{"foreign", "local", "verify"} {
+	for _, k := range steps {
 		j.Steps = append(j.Steps, swapStep{Key: k, State: "pending"})
 	}
 	swapJobs[t.ID] = j
 	swapJobsMu.Unlock()
-	go runSwap(j, t, to, manual)
+	go run(j)
 	return j, nil
 }
 
@@ -1431,13 +1467,28 @@ func swapView(id int, probe bool) map[string]any {
 	}
 	resp["tunnel"] = t
 	resp["current"] = t.Current.ID()
+	// a tunnel carried by an IPv6 GRE Forward link: its engine still runs
+	// underneath, and going back only takes the link away
+	if l, ok := g6ForTunnel(t.ID); ok && l.Enabled {
+		resp["current"] = "g6fwd:ip6gre"
+		resp["underlying"] = t.Current.ID()
+		resp["g6fwd"] = g6Public(l)
+	}
+	resp["ipv6"] = map[string]any{"local": detectPublicIP6Cached() != "", "remote": g6TunnelRemote6(t) != ""}
 	resp["backhaul_pro"] = hasPro(proBackhaul) || t.Current.Engine != "frp"
+	resp["g6_pro"] = hasPro(proG6Fwd)
 	resp["bins"] = map[string]bool{"frps": engineBinaryPresent("frps"), "backhaul": engineBinaryPresent("backhaul")}
 	if j := swapJobView(t.ID); j != nil {
 		resp["job"] = j
 	}
 	if probe {
 		_, perr := swapCall(t, "POST", "/api/peer/ping", map[string]string{"action": "ping"}, 6*time.Second)
+		if perr != nil && g6TunnelRemote6(t) != "" {
+			// IPv4 to the foreign panel may carry no data: its IPv6 then
+			if _, e := g6ViaTunnelFn(t)("POST", "/api/peer/ping", map[string]string{"action": "ping"}, 6*time.Second); e == nil {
+				perr = nil
+			}
+		}
 		resp["follow"] = perr == nil
 		if perr != nil {
 			resp["follow_error"] = perr.Error()
@@ -1476,6 +1527,38 @@ func handleSwapPost(w http.ResponseWriter, r *http.Request) {
 
 // startSwapOn checks that tunnel t can move to carrier to and starts the swap.
 func startSwapOn(w http.ResponseWriter, r *http.Request, t swapTunnel, to carrierChoice, manual bool) {
+	if l, ok := g6ForTunnel(t.ID); ok && l.Enabled {
+		switch {
+		case to.Engine == "g6fwd":
+			writeAPIError(w, r, "E-ACTION-01", "the tunnel already runs on IPv6 GRE Forward")
+		case to != t.Current:
+			writeAPIError(w, r, "E-ACTION-01", "the tunnel runs on IPv6 GRE Forward over "+carrierLabel(t.Current)+": go back to "+carrierLabel(t.Current)+" first, then swap")
+		default:
+			j, err := startG6SwapBack(t, l)
+			if err != nil {
+				writeAPIError(w, r, "E-ACTION-01", err.Error())
+				return
+			}
+			writeJSON(w, map[string]any{"status": "started", "job": j})
+		}
+		return
+	}
+	if to.Engine == "g6fwd" {
+		// going onto a link is Pro (going back, above, never is)
+		if proRequired(w, r, proG6Fwd, "IPv6 GRE Forward") {
+			return
+		}
+		if manual {
+			writeAPIError(w, r, "E-ACTION-01", "IPv6 GRE Forward needs the foreign panel to answer (over IPv6 is enough); it cannot be set up on one side alone")
+			return
+		}
+		if _, err := startG6Swap(t, to); err != nil {
+			writeAPIError(w, r, "E-ACTION-01", err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"status": "started", "job": swapJobView(t.ID)})
+		return
+	}
 	if to == t.Current {
 		writeAPIError(w, r, "E-ACTION-01", "the tunnel already runs on "+carrierLabel(to))
 		return

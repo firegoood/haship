@@ -359,6 +359,8 @@ const PRO_TXT = {
   xray: ['pro_t_xray', 'Xray Tunnel — Hashem Pro', 'pro_b_xray', 'The Xray Tunnel is a Hashem Pro feature, on both servers: Reality, XHTTP, gRPC or mKCP, direct or reverse, next to any Xray panel.'],
   limits: ['pro_t_limits', 'Speed and volume limits — Hashem Pro', 'pro_b_limits', 'Limiting the speed and volume of each foreign server is a Hashem Pro feature. Limits already set keep working without it, and can always be removed.'],
   autopilot: ['pro_t_autopilot', 'Autopilot — Hashem Pro', 'pro_b_autopilot', 'Autopilot is a Hashem Pro feature: a tunnel that stays down is tested and moved to a carrier that gets through, by itself. Turn it on on the Iran server.'],
+  telegram_bot: ['pro_t_tgbot', 'Telegram bot — Hashem Pro', 'pro_b_tgbot', 'The Telegram bot is a Hashem Pro feature: run this panel from a Telegram chat.'],
+  g6fwd: ['pro_t_g6', 'IPv6 GRE Forward — Hashem Pro', 'pro_b_g6', 'IPv6 GRE Forward is a Hashem Pro feature, on both servers. Links that already run keep running without it, and can always be stopped or removed.'],
   customers: ['pro_t_customers', 'Customers — Hashem Pro', 'pro_b_customers', 'Selling tunnels to customers is a Hashem Pro feature. Customers already set up keep running without it, and can always be paused or removed.'],
 };
 function isSentinelLicensed() {
@@ -369,6 +371,7 @@ function isSentinelLicensed() {
 function proSync() {
   const tag = (id, f) => { const el = $(id); if (el) el.classList.toggle('hidden', isProLicensed(f)); };
   tag('engBhPro', 'backhaul');
+  tag('engG6Pro', 'g6fwd');
   tag('navDoctorPro', 'diagnostics');
   tag('ptPro', 'pathtest');
   tag('navPerfPro', 'performance');
@@ -383,6 +386,7 @@ function proSync() {
   tag('custPro', 'customers');
   tag('apPro', 'autopilot');
   tag('navAutopilotPro', 'autopilot');
+  tag('tgbPro', 'telegram_bot');
   if ($('navClusterPro')) $('navClusterPro').classList.toggle('hidden', clLicensed());
   if ($('navSentinelPro')) $('navSentinelPro').classList.toggle('hidden', isSentinelLicensed());
   ['navPerfPro', 'navWatchdogPro', 'navBenchmarkPro', 'navSpoofPro', 'navXrayPro', 'navCustomersPro', 'navAutopilotPro', 'navClusterPro', 'navDoctorPro', 'navSentinelPro'].forEach(id => {
@@ -393,6 +397,7 @@ function proSync() {
   if (typeof drawerSync === 'function') drawerSync();
   const bh = $('sEngine') && /backhaul/.test($('sEngine').value) && $('sRole') && $('sRole').value !== 'foreign';
   if ($('bhLicWarn')) $('bhLicWarn').classList.toggle('hidden', !bh || isProLicensed('backhaul'));
+  if ($('g6LicWarn')) $('g6LicWarn').classList.toggle('hidden', isProLicensed('g6fwd'));
 }
 
 function goTab(name) {
@@ -401,6 +406,8 @@ function goTab(name) {
   if (name === 'add-peer') { goTab('setup'); const c = $('setupAddPeerStep'); if (c && c.scrollIntoView) c.scrollIntoView({behavior: 'smooth', block: 'start'}); return; }
   // Bagher lives in Setup (create) and Tunnel (run) like every other tunnel.
   if (name === 'sshfwd' || name === 'bagher') { openBagherSetup(); return; }
+  // IPv6 GRE Forward is made in Setup and runs in the Tunnel tab, too.
+  if (name === 'g6fwd') { openG6Setup(); return; }
   // Hashem Pro tabs: the license window instead of the tab
   const proTab = { doctor: 'diagnostics', perf: 'performance', watchdog: 'watchdog', benchmark: 'benchmark', spoof: 'spoof', xray: 'xray' }[name];
   if (proTab && !isProLicensed(proTab)) {
@@ -437,12 +444,13 @@ function goTab(name) {
   if (dr) dr.querySelectorAll('[data-tab]').forEach(markTab);
   if (name === 'setup' || name === 'tunnel') loadSSHFwd();
   if (name === 'setup' && !NV) loadNodes();
+  if (name === 'setup') loadG6();
   if (name === 'cluster') {
     loadClusterStatus();
     clSyncPoll(); // a copy of tunnels that runs, or the last result
   }
   if (name === 'perf') loadPerf();
-  if (name === 'tunnel') { loadCarrier(); loadFleet(); loadTunnelHealth(); loadUsage(); loadLimits(); loadXray(true); }
+  if (name === 'tunnel') { loadCarrier(); loadFleet(); loadTunnelHealth(); loadUsage(); loadLimits(); loadXray(true); loadG6(); }
   if (name === 'watchdog') loadWatchdog();
   if (name === 'doctor') loadDoctor();
   if (name === 'benchmark') { loadBenchmark(); loadPathTest(); }
@@ -693,6 +701,8 @@ const I18N = {
     setup_eng_frp: "GRE + FRP",
     setup_eng_bh: "Backhaul",
     setup_eng_bagher: "Bagher",
+    setup_eng_g6: "IPv6 GRE",
+    setup_g6_lic: "IPv6 GRE Forward needs a Hashem Pro license on both servers. Links that already run keep running.",
     setup_bh_gre: "Run Backhaul over GRE?",
     setup_bh_gre_on: "With GRE",
     setup_bh_gre_off: "Without GRE",
@@ -727,7 +737,7 @@ const I18N = {
     setup_bundle_title: "Setup Bundle (Copy to Foreign server)",
     setup_foreign_step2: "2. Join tunnel (from Iran bundle)",
     setup_bundle_paste_lbl: "Setup bundle or token (from Iran side)",
-    setup_bundle_paste_ph: "paste hsh1_..., bh1_..., or gh1_... bundle",
+    setup_bundle_paste_ph: "paste hsh1_..., bh1_..., gh1_..., hg6_... or BAGHER:... bundle",
     setup_join_btn: "Connect to Iran",
     setup_foreign_step3: "3. Advanced (optional)",
     setup_add_peer_title: "Connect another foreign server",
@@ -773,7 +783,7 @@ const I18N = {
     wd_restart_save: "Save Schedule",
     wd_restart_now: "Restart Tunnel Now",
     wd_tg_title: "Telegram Alerts",
-    wd_tg_hint: "Receive instant Telegram notifications when the tunnel drops or recovers. Middle of bot token is never exposed.",
+    wd_tg_hint: "The Watchdog's alerts go out through the panel's Telegram bot: the same bot, accounts and route as in Settings.",
     wd_tg_token: "Bot Token",
     wd_tg_chat: "Chat ID",
     wd_tg_route: "Telegram Route",
@@ -1262,6 +1272,15 @@ function latBadge(ms) {
 function dot(ok) { return `<span class="dot ${ok ? 'up' : 'down'}"></span>`; }
 // Shared detail-card icons + builder (Dashboard AND peer cards use these;
 // keep global so renderPeers works even when refreshDash never ran).
+// The tunnel made in Setup has no record of its own. It goes by its name, or
+// by the other server's address: it is one tunnel among the others.
+function firstName(name, ip) { return name || tr('', 'Tunnel') + (ip ? ' · ' + ip : ''); }
+function linkIdLabel(id) { return tr('', 'tunnel') + ' ' + id; }
+// hubLinks are the other Iran hubs a foreign server serves, in the shape of a peer.
+function hubLinks(hubs) {
+  return (hubs || []).map(h => Object.assign({}, h, { id: 'hub-' + h.id, name: h.name || 'hub-' + h.id, remote_pub: h.iran_pub,
+    frps_svc: h.svc, no_gre: !h.gre_if || h.gre_if === 'none', ping_ok: false }));
+}
 const ICO_SRV = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><circle cx="7" cy="7.5" r="1" fill="currentColor"/><circle cx="7" cy="16.5" r="1" fill="currentColor"/></svg>';
 const ICO_GRE = '<svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>';
 const ICO_FRP = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>';
@@ -1308,7 +1327,7 @@ function armRemovePeer(peerId, name) {
   box.classList.remove('hidden');
   // 'main' is the first tunnel; peers are numbered
   const label = peerId === 'main' ? esc(name) : `${esc(name)} (#${peerId})`;
-  box.innerHTML = `<div class="peer-confirm-in">${esc(tr('', 'Remove'))} <b>${label}</b>? ${esc(tr('', 'Its GRE interface and tunnel service go away; other tunnels keep running.'))} <button class="hashem-btn hashem-btn-ghost u-btn-28" onclick="disarmRemovePeer(${jsArg(peerId)})">${esc(tr('', 'Undo'))}</button></div>`;
+  box.innerHTML = `<div class="peer-confirm-in">${esc(tr('', 'Remove'))} <b>${label}</b>? ${esc(tr('', 'Its GRE interface and tunnel service go away; other tunnels keep running.'))} ${esc(tr('', 'The other server keeps its end.'))} <button class="hashem-btn hashem-btn-ghost u-btn-28" onclick="disarmRemovePeer(${jsArg(peerId)})">${esc(tr('', 'Undo'))}</button></div>`;
   clearTimeout(peerRemoveTimers[peerId]); clearInterval(peerRemoveTimers[peerId + '_n']);
   let n = 5;
   peerRemoveTimers[peerId + '_n'] = setInterval(() => {
@@ -1328,10 +1347,13 @@ async function removePeer(peerId, name) {
   const btns = document.querySelectorAll(`[data-peer-remove="${peerId}"]`);
   btns.forEach(b => { b.disabled = true; b.innerHTML = '<span class="ent-spinner"></span> Removing…'; });
   try {
-    // without peer_id the panel removes the first tunnel alone when others exist
+    // without peer_id it is the tunnel made in Setup; the others stay
     await api('/api/action', peerId === 'main' ? {action: 'remove-tunnel'} : {action: 'remove-tunnel', peer_id: peerId});
-    toastOk(`tunnel '${name}' removed`);
+    // only this server's end goes: the other server keeps its own (the
+    // Nodes map removes both ends)
+    toastOk(`tunnel '${name}' removed`, tr('', 'Only this server\'s end. Remove it on the other server too, or remove tunnels from the Nodes map, which removes both ends.'));
     refresh();
+    loadSetupDefaults();
   } catch(e) { toastErr('remove failed', e.message); refresh(); }
 }
 async function showPeerToken(peerId, name) {
@@ -1433,7 +1455,7 @@ function renderPeers(peers) {
   
   let bagherCardHtml = '';
   if (bagherHasCfg) {
-    const fwdPorts = Array.isArray(b.ports) ? b.ports.join(', ') : (b.ports || '—');
+    const fwdPorts = compactPorts(b.ports).join(', ') || '—';
     const roleLabel = b.role === 'foreign' ? 'Foreign Client' : 'Iran Hub';
     // foreign servers after the first, each with its own SSH carrier
     const links = b.role === 'foreign' ? [] : (Array.isArray(b.links) ? b.links : []);
@@ -1443,7 +1465,7 @@ function renderPeers(peers) {
         <span class="det-k">${l.name ? `<bdi data-no-i18n>${esc(l.name)}</bdi> · ` : ''}<bdi class="mono" data-no-i18n>${esc(l.remote_host || '—')}</bdi></span>
         <span class="det-v bagher-link-v">
           <span class="badge ${st[0]}"><span class="dot"></span>${esc(tr('', st[1]))}</span>
-          <span class="mono" data-no-i18n>${esc((l.ports || []).join(', '))}${l.udp ? ' +UDP' : ''}</span>
+          <span class="mono" data-no-i18n>${esc(compactPorts(l.ports).join(', '))}${l.udp ? ' +UDP' : ''}</span>
           ${l.latency_ms > 0 ? `<span class="mono" data-no-i18n>${l.latency_ms.toFixed(1)} ms</span>` : ''}
           <button class="hashem-btn hashem-btn-ghost u-btn-30" onclick="renameLink('bagher-${+l.id}', ${jsArg(l.name || '')})">${esc(tr('', 'Rename'))}</button>
           <button class="hashem-btn hashem-btn-secondary u-btn-30" onclick="bagherLinkCopyBundle(${+l.id})">${esc(tr('', 'Copy Bundle'))}</button>
@@ -1508,11 +1530,12 @@ function renderPeers(peers) {
   const hasMain = hasBaseTunnel(L);
   const isForeign = /foreign/i.test(L.role || '') || L.frp_svc === 'frpc' || L.frp_svc === 'backhaul-client';
   const lbl = $('peerCardsLabel');
-  if (lbl) lbl.classList.toggle('hidden', !(peers && peers.length) && !bagherCardHtml);
+  const hubCards = hubCardsHtml(tunHubCache || []);
+  if (lbl) lbl.classList.toggle('hidden', !(peers && peers.length) && !bagherCardHtml && !hubCards);
   renderCarriers();
   if (!peers || !peers.length) {
-    if (bagherCardHtml) {
-      box.innerHTML = bagherCardHtml;
+    if (bagherCardHtml || hubCards) {
+      box.innerHTML = bagherCardHtml + hubCards;
     } else if (!hasMain) {
       // Nothing on this server yet: one clear next step instead of empty cards.
       box.innerHTML = '<div class="u-col-full">' + stateEmpty({ title: tr('', 'No tunnel on this server yet'), msg: tr('', 'Set one up from the Setup tab. It takes about a minute on each server.'), actionKey: 'setup', actionLabel: tr('onb_go', 'Open Setup'), icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg>' }) + '</div>';
@@ -1534,7 +1557,7 @@ function renderPeers(peers) {
     const isGreBh = p.engine === 'gre-backhaul' || (p.frps_svc && p.frps_svc.includes('backhaul') && !p.no_gre);
     const engBadge = engineBadge(isBh ? 'backhaul' : isGreBh ? 'gre-backhaul' : 'frp');
     const transBadge = p.transport ? `<span class="badge dim">${esc(p.transport)}</span>` : '';
-    const fwdPorts = [].concat(p.raw_ports || p.ports || []).join(', ') || '—';
+    const fwdPorts = compactPorts(p.raw_ports || p.ports).join(', ') || '—';
     const greIfLabel = isBh ? 'N/A (Standalone)' : (p.gre_if || 'gre-t' + p.id);
     const svcTitle = (isBh || isGreBh) ? 'Backhaul & Traffic' : 'FRP & Traffic';
     return `<div class="tunnel-card peer-card u-peer-card-wide" id="peer-card-${p.id}">
@@ -1559,7 +1582,7 @@ function renderPeers(peers) {
         there: nm, thereSub: p.remote_pub || '',
         tags: [[isBh || isGreBh ? 'Backhaul' : 'FRP', 'eng'], [p.transport || '', ''], [isBh ? '' : 'GRE', 'gre']],
         gre: !isBh, lat: linkPing(p).ok ? linkPing(p).txt : null, rate: linkRate('p' + p.id, p.rx, p.tx, _statusCountersAt),
-        ports: p.raw_ports ? String(p.raw_ports).split(/[ ,]+/).filter(Boolean) : (p.ports || []),
+        ports: compactPorts(p.raw_ports || p.ports),
       })}
       <div class="det-grid">
         <div class="det-card">
@@ -1603,6 +1626,41 @@ function renderPeers(peers) {
     };
   });
 }
+// A foreign server's other Iran hubs, one card each, as the tunnel to its
+// first hub has.
+function hubCardsHtml(hubs) {
+  const row = (k, v) => `<div class="det-row"><span class="det-k">${esc(tr('', k))}</span><span class="det-v mono">${esc(v || '—')}</span></div>`;
+  return hubs.map(h => {
+    const v = vizState(h) || (h.frp_up ? 'ok' : 'down'), bh = /backhaul/.test(h.engine || '');
+    const p = linkPing(h), ports = compactPorts(h.ports);
+    return `<div class="tunnel-card peer-card u-peer-card-wide" id="peer-card-${esc(h.id)}">
+      <div class="tc-header u-flex-wrap-gap8">
+        <div class="u-flex-center-gap10">
+          <span class="status-indicator ${h.frp_up ? 'active' : 'offline'}"><span class="dot"></span></span>
+          <b class="u-fs-16-tx" data-no-i18n>${esc(h.name)} · ${esc(h.remote_pub || '')}</b>
+          ${h.no_gre && !bh ? '<span class="badge dim" data-no-i18n>FRP</span>' : engineBadge(h.engine || 'frp')}
+          <span class="badge ${v === 'ok' ? 'ok' : v === 'warn' ? 'warn' : 'err'}"><span class="dot"></span>${esc(tr('', v === 'ok' ? 'active' : v === 'warn' ? 'degraded' : 'down'))}</span>
+        </div>
+      </div>
+      ${tunViz({ state: v, here: tr('', 'This server'), hereSub: tr('', 'Foreign'), there: h.name, thereSub: h.remote_pub || '',
+        tags: [[bh ? 'Backhaul' : 'FRP', 'eng'], [h.no_gre ? '' : 'GRE', 'gre']], gre: !h.no_gre, lat: p.ok ? p.txt : null,
+        rate: linkRate('p' + h.id, h.rx, h.tx, _statusCountersAt), ports })}
+      <div class="det-grid">
+        <div class="det-card">
+          <div class="det-card-head">${ICO_SRV} <span>${esc(tr('', 'Iran Server'))}</span></div>
+          ${row('Iran IP', h.remote_pub)}${row('Control Port', h.port ? String(h.port) : '')}${row('Forwarded', ports.join(', '))}
+        </div>
+        <div class="det-card">
+          <div class="det-card-head">${bh ? '<svg class="i" aria-hidden="true"><use href="#i-bolt"/></svg>' : ICO_FRP} <span>${esc(tr('', bh ? 'Backhaul & Traffic' : 'FRP & Traffic'))}</span></div>
+          ${row('Service', h.frps_svc)}${h.no_gre ? '' : row('Interface', h.gre_if)}${row('Traffic', h.rx != null ? '↓ ' + fmtBytes(h.rx) + ' · ↑ ' + fmtBytes(h.tx) : 'N/A')}
+        </div>
+      </div>
+      <div class="peer-acts u-peer-acts-bar">
+        <button class="hashem-btn hashem-btn-danger u-btn-30" onclick="clLeaveHub(${parseInt(String(h.id).slice(4), 10)},${jsArg(h.name)})">${esc(tr('', 'Remove'))}</button>
+      </div>
+    </div>`;
+  }).join('');
+}
 // Two-step remove (inline confirm, no modal): 1st click arms 5s + Undo,
 // 2nd click while armed deletes. Same from Tunnel tab or Dashboard summary.
 function peerRemoveClick(peerId, name) {
@@ -1637,20 +1695,22 @@ function linkStrip(s) {
     el.title = '';
     return;
   }
+  const hubs = hubLinks(s.hubs);
   const iran = /iran/i.test(L.role || '') || L.frp_svc === 'frps' || peers.length > 0;
   const here = iran ? tr('x002', 'Iran') : tr('x003', 'Foreign');
-  // the main tunnel is a server too: it sits beside the peers, not among them
-  const nSrv = peers.length + (peers.length && hasBaseTunnel(L) ? 1 : 0);
+  // the tunnel made in Setup is a server too: it sits beside the peers, not among them
+  const others = peers.concat(hubs);
+  const nSrv = others.length + (others.length && hasBaseTunnel(L) ? 1 : 0);
   const there = nSrv > 1 ? nSrv + ' ' + tr('ls_servers', 'servers')
-    : (peers[0] && (peers[0].name || peers[0].remote_pub)) || L.remote_pub || L.gre_peer || (iran ? tr('x003', 'Foreign') : tr('x002', 'Iran'));
+    : (hubs[0] && (hubs[0].name || hubs[0].remote_pub)) || (peers[0] && (peers[0].name || peers[0].remote_pub)) || L.remote_pub || L.gre_peer || (iran ? tr('x003', 'Foreign') : tr('x002', 'Iran'));
   // With several foreign servers the engine and latency would be the first
   // tunnel's alone: the Dashboard shows each server's, so leave them out here.
   const eng = nSrv > 1 ? '' : (LS_ENGINE[L.engine || L.tunnel_engine] || '');
-  const up = !!(L.frp_up || (L.gre && L.gre.exists) || peers.some(p => p.frp_up || p.gre_up));
+  const up = !!(L.frp_up || (L.gre && L.gre.exists) || others.some(p => p.frp_up || p.gre_up));
   // a live session is healthy even unpinged: the server pings only links
   // without one (snapshot.go), so ping_ok alone would show a working tunnel weak
   const good = o => o.ping_ok || o.health_state === 'healthy';
-  const pinged = good(L) || peers.some(good);
+  const pinged = good(L) || others.some(good);
   const lat = L.ping_ok && parseFloat(L.ping_ms) > 0 ? parseFloat(L.ping_ms)
     : (L.health_state === 'healthy' && L.latency_ms > 0 ? L.latency_ms : 0);
   const ms = lat && nSrv <= 1 ? Math.round(lat) + ' ms' : '';
@@ -1667,13 +1727,11 @@ function linkStrip(s) {
     (ms ? '<span class="ls-chip ms' + (slow ? ' slow' : '') + '">' + bolt + '<bdi>' + esc(ms) + '</bdi></span>' : '');
   el.title = stateTxt;
 }
-// The base tunnel exists. A peer's backhaul-server-N alone is not one: the
-// status names that unit when no base unit runs, for the role of a hub that
-// has only peers, and the first card then came back after its removal.
+// The tunnel made in Setup exists and has no card of its own among the peers
+// (base_peer: it is recorded as that peer).
 function hasBaseTunnel(st) {
-  if (!st) return false;
-  const peerUnit = /^backhaul-server-\d+$/.test(st.frp_svc || '');
-  return !!((st.gre && st.gre.exists) || (st.proxies || []).length || (!peerUnit && (st.frp_up || st.frp_svc)));
+  if (!st || st.base_peer) return false;
+  return !!((st.gre && st.gre.exists) || (st.proxies || []).length || st.frp_up || st.frp_svc);
 }
 // Engine of the base tunnel: recorded, else derived from the running unit.
 function tunEngine(st) {
@@ -1696,6 +1754,8 @@ function greMate(cidr) {
 function renderTunnel(st) {
   const gre = st.gre || {};
   const hasMain = hasBaseTunnel(st);
+  const others = (tunPeerCache || []).length + (tunHubCache || []).length;
+  const anyTunnel = hasMain || others > 0;
   const up = !!(gre.exists || st.frp_up);
   const eng = tunEngine(st);
   const usesGre = eng === 'frp' || eng === 'gre-backhaul' || !!gre.exists;
@@ -1703,15 +1763,16 @@ function renderTunnel(st) {
   const bhSvc = (st.frp_svc || '').startsWith('backhaul');
   const d = $('tunnelDot');
   if (d) {
-    d.className = 'status-indicator ' + (!hasMain ? '' : (up ? 'active' : 'offline'));
-    $('tunnelDotTxt').textContent = !hasMain ? tr('', 'Not set up') : tr('', up ? 'Up' : 'Down');
+    const on = up || [...(tunPeerCache || []), ...(tunHubCache || [])].some(p => p.gre_up || p.frp_up);
+    d.className = 'status-indicator ' + (!anyTunnel ? '' : (on ? 'active' : 'offline'));
+    $('tunnelDotTxt').textContent = !anyTunnel ? tr('', 'Not set up') : tr('', on ? 'Up' : 'Down');
   }
   const svcBadge = st.frp_up
     ? `<span class="badge ok"><span class="dot"></span><bdi data-no-i18n>${esc(st.frp_svc || 'frp')}</bdi></span>`
     : `<span class="badge err"><span class="dot"></span><bdi data-no-i18n>${esc(st.frp_svc || 'service')}</bdi> · ${esc(tr('', 'stopped'))}</span>`;
-  const ports = ((st.proxy_ports && st.proxy_ports.length) ? st.proxy_ports : (st.proxies || [])).join(', ') || '—';
+  const ports = compactPorts(tunnelPortEntries(st)).join(', ') || '—';
   // the user's name for the other server when there is one
-  const title = st.name ? st.name + (st.remote_pub ? ' · ' + st.remote_pub : '') : tr('', 'Tunnel') + (st.remote_pub ? ' · ' + st.remote_pub : '');
+  const title = (st.name || tr('', 'Tunnel')) + (st.remote_pub ? ' · ' + st.remote_pub : '');
   let mainRate = linkRate('main', st.rx, st.tx, _statusCountersAt);
   const dashT = window._lastDash && window._lastDash.traffic;
   if (!mainRate && st.rx == null && !(tunPeerCache || []).length && dashT && dashT.speed_down != null) mainRate = { dn: dashT.speed_down, up: dashT.speed_up };
@@ -1722,7 +1783,7 @@ function renderTunnel(st) {
     there: st.name || tr('', isIran ? 'Foreign server' : 'Iran server'), thereSub: st.remote_pub || gre.peer_ip || st.gre_peer || '',
     tags: [[bhSvc ? 'Backhaul' : 'FRP', 'eng'], [eng !== 'frp' ? st.transport : '', ''], [usesGre ? 'GRE' : '', 'gre']],
     gre: usesGre, lat: mainPing.ok ? mainPing.txt : null, rate: mainRate,
-    ports: (st.proxy_ports && st.proxy_ports.length) ? st.proxy_ports : (st.proxies || []),
+    ports: compactPorts(tunnelPortEntries(st)),
   });
   // Rows shared with the peer cards: both public IPs (copyable), both GRE
   // inner ends, the control port (copyable) and the traffic totals.
@@ -1798,9 +1859,11 @@ function renderTunnel(st) {
 
   // Server-wide actions only once a tunnel exists; Carrier only where GRE runs.
   const acts = $('tunnelActs');
-  if (acts) acts.classList.toggle('hidden', !hasMain);
+  if (acts) acts.classList.toggle('hidden', !anyTunnel);
+  // With several tunnels each is removed from its own card.
+  if ($('removeTunnelBtn')) $('removeTunnelBtn').classList.toggle('hidden', !hasMain || others > 0);
   const hint = $('tuneHint');
-  if (hint) hint.classList.toggle('hidden', !hasMain);
+  if (hint) hint.classList.toggle('hidden', !anyTunnel);
   const cyc = $('tunnelCarrierCycleBtn');
   if (cyc) cyc.classList.toggle('hidden', !usesGre);
   const rb = $('restoreBtn');
@@ -1811,10 +1874,51 @@ function renderTunnel(st) {
 }
 // shared cache: refresh() fills it from /api/status before renderTunChips runs
 let tunPeerCache = null;
-// "1020, 1030, 10000-10050" -> "3 ports": the full list overflowed the card;
+let tunHubCache = null; // a foreign server's other Iran hubs, same poll
+// Port lists. A tunnel's ports come as numbers (FRP forwards each port on
+// its own) or as the entries of a Backhaul config ("1051-1060",
+// "2083=8443", "1.2.3.4:443"). compactPorts shows them short: numbers that
+// follow each other become a range, entries stay as written. portTotal
+// counts the ports, every port of a range (so "1051-1060" is 10, not 1).
+function portEntries(list) {
+  return [].concat(list || []).flatMap(x => String(x).split(/[\s,]+/)).filter(x => x && x !== '—');
+}
+function compactPorts(list) {
+  const nums = [], other = [];
+  portEntries(list).forEach(x => { if (/^\d+$/.test(x)) nums.push(Number(x)); else if (!other.includes(x)) other.push(x); });
+  const u = [...new Set(nums)].sort((a, b) => a - b), out = [];
+  for (let i = 0; i < u.length;) {
+    let j = i;
+    while (j + 1 < u.length && u[j + 1] === u[j] + 1) j++;
+    out.push(j > i ? u[i] + '-' + u[j] : String(u[i]));
+    i = j + 1;
+  }
+  return out.concat(other);
+}
+function portTotal(list) {
+  const seen = new Set();
+  portEntries(list).forEach(x => {
+    let left = x.split('=')[0];
+    const c = left.lastIndexOf(':');
+    if (c >= 0) left = left.slice(c + 1);
+    const m = /^(\d+)(?:-(\d+))?$/.exec(left.trim());
+    if (!m) return;
+    const lo = +m[1], hi = m[2] ? +m[2] : lo;
+    for (let n = lo; n <= hi && n <= 65535; n++) seen.add(n);
+  });
+  return seen.size;
+}
+// tunnelPortEntries: the first tunnel's ports as written. Backhaul keeps
+// them in its own words (a range stays a range); FRP's proxies are names, so
+// its numbers are used.
+function tunnelPortEntries(o) {
+  const bh = /backhaul/.test(String(o.engine || '')) || /backhaul/.test(String(o.frp_svc || o.svc || ''));
+  return bh && (o.proxies || []).length ? o.proxies : (o.proxy_ports || []);
+}
+// "1020, 1030, 10000-10050" -> "53 ports": the full list overflowed the card;
 // the port chips above the details show them.
 function portCount(list) {
-  const n = String(list || '').split(/[ ,]+/).filter(x => x && x !== '—').length;
+  const n = portTotal(list);
   return n ? `<span class="det-count">${n} ${esc(tr('', n === 1 ? 'port' : 'ports'))}</span>` : '—';
 }
 // One-line health chips per tunnel (compact status at a glance):
@@ -1836,23 +1940,23 @@ function renderTunChips(st) {
     // like the peers: its name and traffic (the service and port are on its card)
     const traffic = (st.rx != null && st.tx != null) ? ('↓ ' + fmtBytes(st.rx) + ' · ↑ ' + fmtBytes(st.tx)) : null;
     chips.push({
-      key: 'base',
-      name: st.name || tr('', 'Tunnel'),
+      key: 'main',
+      name: firstName(st.name, st.remote_pub),
       up: chipState(st).v !== 'down',
       ping: chipState(st).txt,
       sub: traffic || ((st.frp_svc || 'frp') + ' :' + (st.frp_port || st.bind_port || '?')),
     });
   }
-  (tunPeerCache || []).forEach((p, i) => {
+  [...(tunPeerCache || []), ...(tunHubCache || [])].forEach((p, i) => {
     const cs = chipState(p);
     const traffic = (p.rx != null && p.tx != null)
       ? ('↓ ' + fmtBytes(p.rx) + ' · ↑ ' + fmtBytes(p.tx)) : null;
     chips.push({
-      key: 'peer-' + (p.id ?? i),
+      key: String(p.id ?? i),
       name: p.name || ('peer-' + (p.id ?? (i + 1))),
       up: cs.v !== 'down',
       ping: cs.txt,
-      sub: traffic || ((p.ports || []).join(', ') || '—'),
+      sub: traffic || (compactPorts(p.raw_ports || p.ports).join(', ') || '—'),
     });
   });
   // One tunnel: its card already says all of this.
@@ -1861,10 +1965,7 @@ function renderTunChips(st) {
     `<button class="tun-chip" data-chip="${esc(c.key)}"><span class="ent-st ${c.up ? 'on' : 'off'}"><i></i></span><span>${esc(c.name)}</span><span class="qs-hint">${esc(c.ping)} · ${esc(c.sub)}</span></button>`
   ).join('');
   box.querySelectorAll('[data-chip]').forEach(b => b.onclick = () => {
-    const key = b.dataset.chip;
-    const cards = document.querySelectorAll('#peerCards .peer-card');
-    const idx = key === 'base' ? -1 : chips.findIndex(c => c.key === key) - (chips.length - (tunPeerCache || []).length);
-    const target = key === 'base' ? $('tunnelStatusCard') : (cards[idx] || $('peerCards'));
+    const target = $('peer-card-' + b.dataset.chip) || $('peerCards');
     if (target && target.scrollIntoView) target.scrollIntoView({behavior: 'smooth', block: 'start'});
   });
 }
@@ -1875,6 +1976,7 @@ async function refresh() {
     _statusCountersAt = s.counters_at || null;
     // peers first: renderTunChips (called inside renderTunnel) reads the cache
     tunPeerCache = s.peers || null;
+    tunHubCache = hubLinks(s.hubs);
     renderTunnel(s.local);
     renderPeers(s.peers);
     updatePeerHints(s);
@@ -1898,6 +2000,23 @@ async function refresh() {
   loadCarrier().catch(e => reportErr('carrier', e));
   return ok;
 }
+// The first GRE pair whose /30 overlaps nothing in used (addresses count as
+// their /30, networks as written), as greFreePair in gre_pair.go.
+function greFreePair(used) {
+  const num = a => a.split('.').reduce((n, x) => n * 256 + (Number(x) || 0), 0);
+  const range = u => {
+    const [a, b] = String(u).split('/');
+    const bits = b == null || Number(b) > 30 ? 30 : Number(b), size = 2 ** (32 - bits), at = Math.floor(num(a) / size) * size;
+    return [at, at + size - 1];
+  };
+  const taken = used.map(range);
+  for (let k = 0; k <= 209; k++) {
+    const net = k === 0 ? '10.10.10.' : k <= 89 ? '10.1' + k + '.0.' : k <= 149 ? '172.30.' + (k - 89) + '.' : '192.168.' + (k + 41) + '.';
+    const [lo, hi] = range(net + '2');
+    if (!taken.some(t => t[0] <= hi && lo <= t[1])) return [net + '2', net + '1'];
+  }
+  return ['', ''];
+}
 // peer add-form: prefill Iran IP + suggest next control port / GRE pair
 let setupDefaults = null;
 async function updatePeerHints(s) {
@@ -1910,14 +2029,12 @@ async function updatePeerHints(s) {
     // Suggest a control port and GRE pair no tunnel here uses yet.
     const peers = (s && s.peers) || [], L = (s && s.local) || {};
     const usedPorts = new Set([L.frp_port, L.bind_port, ...peers.map(p => p.frp_port)].filter(Boolean).map(Number));
-    const usedGre = new Set([(L.gre && L.gre.inner || '').split('/')[0], ...peers.map(p => p.local_gre)].filter(Boolean));
+    const usedGre = [L.gre && L.gre.inner, ...peers.map(p => p.local_gre), ...peers.map(p => p.peer_gre), ...(d.gre_used || [])].filter(Boolean);
     let port = 7001;
     while (usedPorts.has(port)) port++;
-    let k = n + 1;
-    while (usedGre.has('10.1' + k + '.0.2') && k < 99) k++;
+    const pair = greFreePair(usedGre);
     if (!$('pFrpPort').value) $('pFrpPort').value = port;
-    if (!$('pLocalGre').value) $('pLocalGre').value = '10.1' + k + '.0.2';
-    if (!$('pPeerGre').value) $('pPeerGre').value = '10.1' + k + '.0.1';
+    if (!$('pLocalGre').value && !$('pPeerGre').value) { $('pLocalGre').value = pair[0]; $('pPeerGre').value = pair[1]; }
   } catch(e) { reportErr('peers', e); }
 }
 $('addPeerBtn').onclick = async () => {
@@ -2569,6 +2686,8 @@ async function refreshDash() {
     if (d && 'display_tz' in d && (d.display_tz || '') !== DISPLAY_TZ) { DISPLAY_TZ = d.display_tz || ''; }
     if (!d || typeof d !== 'object') return;
     window._lastDash = d;
+    // a foreign server's other Iran hubs count and draw as its first one does
+    d.peers = (d.peers || []).concat(hubLinks(d.hubs));
     const on = !!d.online;
     const peers = d.peers || [];
     const nPeers = d.peer_count || peers.length;
@@ -2587,10 +2706,9 @@ async function refreshDash() {
     const role = String(d.role || '').toLowerCase();
     const iran = /iran|master/.test(role), foreign = /foreign/.test(role);
     const engine = engLabel(d.active_engine);
-    // The main tunnel is one more server next to the peers (the map draws it
-    // too), so "3 servers" must count it: peers alone said 2 for a hub with
-    // the main tunnel and two peers.
-    const hasMain = multi && !!(g.exists || f.up || f.svc);
+    // The tunnel made in Setup is one more server next to the peers (the map
+    // draws it too), so "3 servers" must count it, unless it is a peer itself.
+    const hasMain = multi && !d.base_peer && !!(g.exists || f.up || f.svc);
     const nSrv = nPeers + (hasMain ? 1 : 0);
     const upPeers = peers.filter(p => p.gre_up || p.frp_up).length + (hasMain && (g.exists || f.up) ? 1 : 0);
 
@@ -2607,8 +2725,8 @@ async function refreshDash() {
     set('heroLocalIp', d.local_pub || '—');
     let remName, remIp;
     if (unset) { remName = 'Not linked yet'; remIp = '—'; }
-    else if (multi && nSrv > 1) { remName = nSrv + ' ' + tr('', 'foreign servers'); remIp = upPeers + ' / ' + nSrv + ' ' + tr('', 'up'); }
-    else if (multi) { remName = peers[0].name || 'Foreign server'; remIp = peers[0].remote_pub || '—'; }
+    else if (multi && nSrv > 1) { remName = nSrv + ' ' + tr('', foreign ? 'Iran servers' : 'foreign servers'); remIp = upPeers + ' / ' + nSrv + ' ' + tr('', 'up'); }
+    else if (multi) { remName = peers[0].name || (foreign ? 'Iran server' : 'Foreign server'); remIp = peers[0].remote_pub || '—'; }
     else {
       remName = d.main_name || (bagherUp && !(d.gre || {}).exists && bObj.name) || (iran ? 'Foreign server' : foreign ? 'Iran server' : 'Other server');
       remIp = d.remote_pub || g.peer || (bagherUp ? bObj.remote_host : '') || '—';
@@ -2631,7 +2749,7 @@ async function refreshDash() {
       chips.push(chip('Xray ' + xrUp + '/' + xrLinks.length, xrUp === xrLinks.length ? 'ok' : xrUp ? 'warn' : 'err'));
     }
     setHTML('kpiLinks', chips.join(''));
-    const nPorts = (f.proxy_ports || []).length || (bObj.ports || []).length;
+    const nPorts = portTotal(tunnelPortEntries({ engine: d.active_engine, svc: f.svc, proxies: f.proxies, proxy_ports: f.proxy_ports })) || portTotal(bObj.ports);
     const carrier = d.active_carrier && d.active_carrier !== 'direct' ? String(d.active_carrier).toUpperCase() : '';
     set('kpiLinksSub', unset ? tr('', 'Not configured')
       : [carrier ? tr('', 'via') + ' ' + carrier : '', nPorts ? nPorts + ' ' + tr('', nPorts === 1 ? 'port' : 'ports') : ''].filter(Boolean).join(' · '));
@@ -2654,7 +2772,7 @@ async function refreshDash() {
       });
     }
     // With several servers the big number is the average of their pings (the
-    // best one hid a slow server); each server counts once, the main tunnel too.
+    // best one hid a slow server); each server counts once.
     let ms = null, pingN = 0;
     const lat1 = o => (o.ping_ok && o.ping_ms) ? parseFloat(o.ping_ms) : (o.health_state === 'healthy' && o.latency_ms >= 0 ? o.latency_ms : null);
     const avgOf = vals => { const v = vals.filter(x => x != null && isFinite(x)); pingN = v.length; return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
@@ -2735,7 +2853,7 @@ async function refreshDash() {
         const tx = tp.tx_bytes_sec || b.tx_bytes_sec || 0;
         set('dashBagherRate', '↓ ' + fmtRate(rx) + ' · ↑ ' + fmtRate(tx));
         set('dashBagherForeign', b.remote_host || '—');
-        const portsStr = Array.isArray(b.ports) ? b.ports.join(', ') : (b.ports || '—');
+        const portsStr = compactPorts(b.ports).join(', ') || '—';
         set('dashBagherPorts', portsStr);
         const bBadge = $('dashBagherStatusBadge');
         if (bBadge) {
@@ -2912,19 +3030,19 @@ async function refreshDash() {
     const otherLabel = iran ? tr('', 'Foreign server') : tr('', 'Iran server');
     const otherIP = d.remote_pub || g.peer || '';
     const bindPort = (f.port && f.port !== NA) ? String(f.port) : '';
-    const fwd = ((f.proxy_ports && f.proxy_ports.length) ? f.proxy_ports : (f.proxies || [])).filter(p => p !== '' && p != null);
+    const fwd = compactPorts(tunnelPortEntries({ engine: d.active_engine, svc: f.svc, proxies: f.proxies, proxy_ports: f.proxy_ports }));
     const innerPeer = c => { const m = /^(\d+\.\d+\.\d+)\.(\d+)(?:\/\d+)?$/.exec(c || ''); if (!m) return ''; const n = +m[2]; return m[1] + '.' + (n % 2 === 0 ? n - 1 : n + 1); };
     // This server's other public IPv4 addresses: any of them can be a
     // tunnel's Iran IP (Edit Tunnel). Its global IPv6 addresses are listed
     // apart: the 6to4 and 4in6 carriers use them, Edit Tunnel does not.
     const moreIPs = (d.public_ips || []).filter(ip => ip && ip !== d.local_pub);
     const ipv6 = (d.public_ipv6 || []).filter(Boolean);
-    // on a hub with more tunnels, these cards describe the first one only
+    // with several tunnels, these cards describe one of them: say which
     { const sc = $('detScope');
       if (sc) {
-        const scoped = iran && !unset && peers.length > 0;
-        sc.hidden = !scoped;
-        sc.textContent = scoped ? tr('', 'First tunnel') + ' · ' + (d.main_name || otherIP || '—') : '';
+        const own = d.base_peer ? peers.find(p => p.id === d.base_peer) : hasMain ? { name: d.main_name } : null;
+        sc.hidden = unset || !own;
+        sc.textContent = own ? firstName(own.name, otherIP) : '';
       } }
     const serverCard = detCard(ICO_SRV, tr('card_server_title', 'Server & Role'),
       detRow(tr('', 'Role'), roleCell)
@@ -3107,19 +3225,19 @@ function pingBadge(o) {
   return '<span class="badge ' + (p.ok ? 'ok' : 'err') + '"' + (tip ? ' title="' + tip + '"' : '') + '><span class="dot"></span>' + esc(p.ok ? p.txt : 'no answer') + '</span>' + p.chip;
 }
 function fleetMs(n) { return n.ping_ms >= 0 ? n.ping_ms : (n.latency_ms >= 0 ? n.latency_ms : -1); }
-// dashMainRow is the first tunnel of an Iran server as a row of the
+// dashMainRow is the tunnel made in Setup as a row of the
 // dashboard's Tunnels list (the same object shape as a peer), or null when
 // there is none. The list showed only the tunnels added after it, so a hub
 // with three foreign servers listed two.
 function dashMainRow(d) {
   const st = window._lastLocal || {}, g = d.gre || {}, f = d.frp || {};
-  if (!(g.exists || f.up || f.svc)) return null;
+  if (d.base_peer || !(g.exists || f.up || f.svc)) return null;
   const h = st.health_state ? st : d;
   const eng = String(d.active_engine || '').toLowerCase();
   return {
-    id: 'main', name: d.main_name || tr('', 'Main tunnel'), remote_pub: d.remote_pub || g.peer || '',
+    id: 'main', name: firstName(d.main_name, d.remote_pub), remote_pub: d.remote_pub || g.peer || '',
     engine: /backhaul/.test(eng) || /^backhaul/.test(f.svc || '') ? (g.exists ? 'gre-backhaul' : 'backhaul') : 'frp',
-    ports: f.proxy_ports || [], gre_up: !!g.exists, frp_up: !!f.up, rx: st.rx, tx: st.tx,
+    ports: compactPorts(tunnelPortEntries({ engine: d.active_engine, svc: f.svc, proxies: f.proxies, proxy_ports: f.proxy_ports })), gre_up: !!g.exists, frp_up: !!f.up, rx: st.rx, tx: st.tx,
     ping_ok: h.ping_ok, ping_ms: h.ping_ms, health_state: h.health_state, latency_ms: h.latency_ms,
     icmp_filtered: h.icmp_filtered, reasons: h.reasons,
   };
@@ -3128,8 +3246,8 @@ function dashMainRow(d) {
 function renderDashPeers(peers, main) {
   const card = $('dashPeersCard'), list = $('dashPeersList');
   if (!card || !list) return;
-  // the first tunnel only joins a list that has peers: alone, the hero map
-  // and the Details card already say everything about it
+  // a single tunnel needs no list: the hero map and the Details card already
+  // say everything about it
   if (main && peers.length) peers = [main, ...peers];
   card.hidden = !peers.length;
   if (!peers.length) { list.innerHTML = ''; return; }
@@ -3142,15 +3260,15 @@ function renderDashPeers(peers, main) {
     const traffic = (p.rx != null || p.tx != null) ? fmtBytes((p.rx || 0) + (p.tx || 0)) : '—';
     return '<div class="pt-row" role="row" tabindex="0" data-goto-peer="' + p.id + '"' + (tip ? ' title="' + tip + '"' : '') + '>'
       + '<span class="pt-name" role="cell"><i class="pt-dot' + (up ? ' on' : '') + '"></i><b data-no-i18n>' + esc(p.name || ('peer-' + p.id)) + '</b></span>'
-      + '<span role="cell">' + k('Foreign server') + '<span class="pt-mono">' + esc(p.remote_pub || '—') + '</span></span>'
+      + '<span role="cell">' + k(String(p.id).startsWith('hub-') ? 'Iran server' : 'Foreign server') + '<span class="pt-mono">' + esc(p.remote_pub || '—') + '</span></span>'
       + '<span role="cell">' + k('Engine') + esc(engLabel(p.engine) || 'FRP') + '</span>'
-      + '<span role="cell">' + k('Ports') + '<span class="pt-mono">' + esc((p.ports || []).join(', ') || '—') + '</span></span>'
+      + '<span role="cell">' + k('Ports') + '<span class="pt-mono">' + esc(compactPorts(p.raw_ports || p.ports).join(', ') || '—') + '</span></span>'
       + '<span role="cell">' + k('Ping') + '<span class="badge ' + (pg.ok ? 'ok' : 'err') + '"><span class="dot"></span>' + esc(pg.ok ? pg.txt : tr('', 'No answer')) + '</span>' + pg.chip + '</span>'
       + '<span role="cell">' + k('Traffic') + '<span class="pt-mono">' + esc(traffic) + '</span></span>'
       + '</div>';
   }).join('');
   list.querySelectorAll('[data-goto-peer]').forEach(r => {
-    r.onclick = () => gotoPeerCard(r.dataset.gotoPeer === 'main' ? 'main' : parseInt(r.dataset.gotoPeer, 10));
+    r.onclick = () => gotoPeerCard(r.dataset.gotoPeer);
     r.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); r.click(); } };
   });
 }
@@ -3165,12 +3283,15 @@ function dashLinks(d, bObj, iran, foreign) {
   const L = [], st = window._lastLocal || {}, peers = d.peers || [], g = d.gre || {}, f = d.frp || {};
   const eng = String(d.active_engine || '').toLowerCase();
   const msOf = o => { const p = linkPing(o); return p.ok ? p.txt : ''; };
-  if (g.exists || f.up || f.svc) {
+  if (!d.base_peer && (g.exists || f.up || f.svc)) {
     const up = !!(g.exists || f.up);
-    let rate = linkRate('main', st.rx, st.tx, _statusCountersAt);
+    // the dashboard's own counters (every 5 s, with the peers'): the 15 s
+    // status poll left this speed behind Live traffic and stuck in between
+    let rate = d.main_rx != null ? linkRate('main', d.main_rx, d.main_tx, d.counters_at)
+      : linkRate('main', st.rx, st.tx, _statusCountersAt);
     const t = d.traffic || {};
-    if (!rate && st.rx == null && !peers.length && t.speed_down != null) rate = { dn: t.speed_down, up: t.speed_up };
-    L.push({ key: 'main', name: d.main_name || tr('', peers.length ? 'Main tunnel' : (foreign ? 'Iran server' : 'Foreign server')),
+    if (!rate && d.main_rx == null && st.rx == null && !peers.length && t.speed_down != null) rate = { dn: t.speed_down, up: t.speed_up };
+    L.push({ key: 'main', name: peers.length ? firstName(d.main_name, '') : d.main_name || tr('', foreign ? 'Iran server' : 'Foreign server'),
       ip: d.remote_pub || g.peer || '', state: vizState(st) || (up ? 'ok' : 'down'),
       eng: /backhaul/.test(eng) || /^backhaul/.test(f.svc || '') ? 'Backhaul' : 'FRP', gre: !!g.exists,
       lat: msOf(st.health_state ? st : d), rate });
@@ -3184,13 +3305,16 @@ function dashLinks(d, bObj, iran, foreign) {
       gre: !(p.engine === 'backhaul' || p.no_gre), lat: msOf(p), rate: linkRate('p' + p.id, p.rx, p.tx, d.counters_at) });
   });
   if (bObj && (bObj.is_active || bObj.has_config || bObj.remote_host)) {
+    // Bagher's speed from its port counters (bagher-1 the first link)
+    const bc = d.bagher_counters || {};
+    const bRate = (tag) => bc[tag] ? linkRate(tag, bc[tag][0], bc[tag][1], d.counters_at) : null;
     L.push({ key: 'bagher', name: bObj.name || 'Bagher', ip: bObj.remote_host || '',
       state: bObj.connected ? 'ok' : (bObj.is_active ? 'warn' : 'down'), eng: 'SSH', gre: false,
-      lat: bObj.latency_ms > 0 ? Math.round(bObj.latency_ms) + 'ms' : '', rate: null });
+      lat: bObj.latency_ms > 0 ? Math.round(bObj.latency_ms) + 'ms' : '', rate: bRate('bagher-1') });
     // more foreign servers on the same Bagher hub
     (Array.isArray(bObj.links) ? bObj.links : []).forEach(l => L.push({ key: 'bagher' + l.id, name: l.name || 'Bagher ' + l.id,
       ip: l.remote_host || '', state: l.connected ? 'ok' : (l.is_active ? 'warn' : 'down'), eng: 'SSH', gre: false,
-      lat: l.latency_ms > 0 ? Math.round(l.latency_ms) + 'ms' : '', rate: null }));
+      lat: l.latency_ms > 0 ? Math.round(l.latency_ms) + 'ms' : '', rate: bRate('bagher-' + l.id) }));
   }
   // Xray tunnel links (their foreign end: "listening" waits for Iran)
   (d.xray || []).forEach(x => L.push({ key: 'xray' + x.id, name: x.name || ('Xray ' + x.id), ip: x.remote || '',
@@ -3261,6 +3385,7 @@ function gotoPeerCard(peerId) {
 }
 // ---- setup form (unified Setup tab: step 1 role, steps 2-3 per role, + add-peer card) ----
 let setupExists = false;
+let setupOthers = 0; // tunnels next to the one made in Setup
 let setupUnlocked = false;
 function setRole(role) {
   $('sRole').value = role;
@@ -3284,24 +3409,36 @@ $('roleForeign').onclick = () => setRole('foreign');
 function renderSetupLock() {
   const iran = $('sRole').value !== 'foreign';
   const bagher = $('sEngine') && $('sEngine').value === 'bagher';
-  const locked = iran && !bagher && setupExists && !setupUnlocked;
+  // an IPv6 GRE Forward link stands next to the tunnels: it never replaces one
+  const g6 = $('sEngine') && $('sEngine').value === 'g6fwd';
+  const onlyOthers = !setupExists && setupOthers > 0;
+  const locked = iran && !bagher && !g6 && (onlyOthers || (setupExists && !setupUnlocked));
   const fs = $('iranFields');
   if (fs) fs.disabled = locked;
   const lw = $('setupLockWarn');
   if (lw) {
     if (locked) {
-      lw.textContent = tr('', 'A tunnel already exists on this server, so the form is locked to stop it being replaced by accident. A new setup makes a new token and the foreign servers linked now disconnect. To connect one more foreign server, use Add Another Server instead.');
+      lw.textContent = onlyOthers ? tr('', 'This server already has tunnels. To connect one more foreign server, use the button below.') : tr('', 'A tunnel already exists on this server, so the form is locked to stop it being replaced by accident. A new setup makes a new token and the foreign servers linked now disconnect. To connect one more foreign server, use Add Another Server instead.');
       lw.classList.remove('hidden');
     } else lw.classList.add('hidden');
   }
   const show = (id, on) => { const el = $(id); if (el) el.classList.toggle('hidden', !on); };
   if (!iran) { show('setupBtn', false); show('setupUnlockBtn', false); show('setupAddBtn', false); show('setupRelockBtn', false); return; }
+  if (g6) {
+    const bundle = !$('g6Target') || $('g6Target').value === 'bundle';
+    $('setupBtn').textContent = bundle ? tr('', 'Check and Make the Bundle') : tr('', 'Check and Bring Up');
+    show('setupBtn', true); show('setupUnlockBtn', false); show('setupAddBtn', false); show('setupRelockBtn', false);
+    return;
+  }
   if (bagher) {
     $('setupBtn').textContent = bagherActive() ? tr('', 'Update Bagher and Remake the Bundle') : tr('', 'Start Bagher and Make the Bundle');
     show('setupBtn', true); show('setupUnlockBtn', false); show('setupAddBtn', false); show('setupRelockBtn', false);
     return;
   }
-  if (!setupExists) {
+  $('setupAddBtn').textContent = tr('', onlyOthers ? 'Add another foreign server' : 'Add Another Server Instead');
+  if (onlyOthers) {
+    show('setupBtn', false); show('setupUnlockBtn', false); show('setupAddBtn', true); show('setupRelockBtn', false);
+  } else if (!setupExists) {
     $('setupBtn').textContent = tr('', 'Apply Setup');
     show('setupBtn', true); show('setupUnlockBtn', false); show('setupAddBtn', false); show('setupRelockBtn', false);
   } else if (locked) {
@@ -3373,9 +3510,10 @@ async function loadSetupDefaults() {
     const d = await api('/api/setup');
     setupDefaults = d;
     setupExists = !!d.exists;
+    setupOthers = d.others || 0;
+    window._currentIranBundle = d.bundle || '';
     setupUnlocked = false;
     if (d.bundle) {
-      window._currentIranBundle = d.bundle;
       // Keep bundle cached for on-demand actions; do not auto-display box on initial view
     }
     if (!$('sLocalPub').value) $('sLocalPub').value = d.local_public || '';
@@ -3396,6 +3534,7 @@ async function loadSetupDefaults() {
 async function doSetup() {
   if ($('sRole').value === 'foreign') return;
   if ($('sEngine') && $('sEngine').value === 'bagher') { await bagherIranApplyClick(); return; }
+  if ($('sEngine') && $('sEngine').value === 'g6fwd') { await g6SetupApply(); return; }
   if ($('sEngine') && /backhaul/.test($('sEngine').value) && !isProLicensed('backhaul')) { openBagherLicModal('backhaul'); return; }
   if (setupExists && !setupUnlocked) { toastWarn(tr('', 'The form is locked'), tr('', 'Unlock it to replace the tunnel.')); return; }
   const btn = $('setupBtn');
@@ -3505,12 +3644,13 @@ function updateTransportSelect(selId, eng) {
 let _bhGre = true;
 function setIranEngine(eng) {
   if (eng === 'gre-backhaul') { _bhGre = true; eng = 'backhaul'; }
-  const isBh = eng === 'backhaul', isBagher = eng === 'bagher';
+  const isBh = eng === 'backhaul', isBagher = eng === 'bagher', isG6 = eng === 'g6fwd';
   const api_eng = isBh ? (_bhGre ? 'gre-backhaul' : 'backhaul') : eng;
   if ($('sEngine')) $('sEngine').value = api_eng;
   if ($('engGreFrp')) $('engGreFrp').setAttribute('aria-pressed', eng === 'frp');
   if ($('engBh')) $('engBh').setAttribute('aria-pressed', isBh);
   if ($('engBagher')) $('engBagher').setAttribute('aria-pressed', isBagher);
+  if ($('engG6')) $('engG6').setAttribute('aria-pressed', isG6);
   if ($('bhGreOn')) $('bhGreOn').setAttribute('aria-pressed', _bhGre);
   if ($('bhGreOff')) $('bhGreOff').setAttribute('aria-pressed', !_bhGre);
   if ($('bhGreWrap')) $('bhGreWrap').classList.toggle('hidden', !isBh);
@@ -3520,29 +3660,39 @@ function setIranEngine(eng) {
   const noGre = api_eng === 'backhaul';
   if ($('bhFamWrap')) $('bhFamWrap').classList.toggle('hidden', !noGre);
   if (!noGre && _bhFam === 6) { _bhFam = 4; syncBhFam(); }
-  if ($('iranFields')) $('iranFields').hidden = isBagher;
+  if ($('iranFields')) $('iranFields').hidden = isBagher || isG6;
   if ($('bagherFields')) $('bagherFields').hidden = !isBagher;
+  if ($('g6Fields')) $('g6Fields').hidden = !isG6;
   if ($('wrapLocalGre')) $('wrapLocalGre').classList.toggle('hidden', noGre);
   if ($('wrapPeerGre')) $('wrapPeerGre').classList.toggle('hidden', noGre);
   if ($('wrapTransport')) $('wrapTransport').classList.remove('hidden');
-  if (!isBagher) updateTransportSelect('sTransport', eng);
+  if (!isBagher && !isG6) updateTransportSelect('sTransport', eng);
   if ($('wrapIranPorts')) $('wrapIranPorts').classList.toggle('hidden', eng === 'frp');
   syncIranUdp();
-  if ($('qsLinkTxt')) $('qsLinkTxt').textContent = eng === 'frp' ? 'GRE ⇄ FRP' : isBagher ? 'SSH ⇄ Bagher' : (_bhGre ? 'GRE ⇄ Backhaul' : 'Backhaul');
+  if ($('qsLinkTxt')) $('qsLinkTxt').textContent = eng === 'frp' ? 'GRE ⇄ FRP' : isBagher ? 'SSH ⇄ Bagher' : isG6 ? 'IPv6 ⇄ GRE' : (_bhGre ? 'GRE ⇄ Backhaul' : 'Backhaul');
   if ($('engHint')) {
     if (eng === 'frp') {
       $('engHint').textContent = tr('', 'High-stability Linux GRE kernel tunnel paired with FRP reverse proxy.');
     } else if (isBh) {
       $('engHint').textContent = tr('', 'Multiplexed Backhaul tunnel: one engine, with or without GRE under it.');
+    } else if (isG6) {
+      $('engHint').textContent = tr('', 'When IPv4 between the servers lets the connection open but carries no data, while IPv6 works: GRE runs between the public IPv6 addresses and the ports are forwarded in the kernel. The foreign server sees the user\'s real IP. Needs a Hashem Pro license.');
     } else {
       $('engHint').textContent = tr('', 'Stealth tunnel over an SSH connection pool. Needs a Hashem Pro license.');
     }
   }
   if ($('iranBoxHint')) $('iranBoxHint').textContent = isBagher
     ? tr('', 'The bundle carries the SSH key, the ports and the pool. Paste it in the foreign server\'s Setup.')
+    : isG6 ? tr('', 'Both servers are checked before anything changes. A foreign server this panel already reaches over a tunnel comes up at once; for a new one, copy the bundle to its Setup. If anything fails, both sides are taken down again. The tunnels already here keep running.')
     : tr('', 'Token is auto-generated. After setup, copy the bundle below to the Foreign side — one paste fills everything there.');
   if (isBagher) bagherSetupSync();
   else if ($('bagherManual')) $('bagherManual').classList.add('hidden');
+  if (isG6) { g6SetupSync(); if (!_g6) loadG6(); }
+  else {
+    if ($('g6SetupJob')) $('g6SetupJob').classList.add('hidden');
+    // a link's bundle belongs to the IPv6 GRE engine only
+    if ($('setupBundle') && /hg6_/.test($('setupBundle').textContent)) $('setupBundle').classList.add('hidden');
+  }
   proSync();
   renderSetupLock();
 }
@@ -3555,7 +3705,7 @@ function syncIranUdp() {
   const cb = $('sAcceptUdp'), wrap = $('wrapIranUdp'), hint = $('iranUdpHint');
   if (!cb || !wrap) return;
   const frp = eng === 'frp';
-  wrap.classList.toggle('hidden', eng === 'bagher' || (!frp && tr_ === 'udp'));
+  wrap.classList.toggle('hidden', eng === 'bagher' || eng === 'g6fwd' || (!frp && tr_ === 'udp'));
   if (frp && !cb.disabled) cb.dataset.user = cb.checked ? '1' : '';
   if (!frp && cb.disabled) cb.checked = cb.dataset.user === '1';
   cb.disabled = frp;
@@ -3569,6 +3719,7 @@ if ($('sshfwdUdp')) $('sshfwdUdp').addEventListener('change', e => { e.target.da
 if ($('engGreFrp')) $('engGreFrp').onclick = () => setIranEngine('frp');
 if ($('engBh')) $('engBh').onclick = () => setIranEngine('backhaul');
 if ($('engBagher')) $('engBagher').onclick = () => setIranEngine('bagher');
+if ($('engG6')) $('engG6').onclick = () => setIranEngine('g6fwd');
 // Backhaul without GRE connects the servers over IPv4 or IPv6 (GRE needs IPv4).
 let _bhFam = 4;
 function syncBhFam() {
@@ -3717,6 +3868,15 @@ function joinBundleSync() {
   $('joinFrpOpts').hidden = false;
   $('jPortsWrap').hidden = false;
   $('joinDialWrap').classList.add('hidden');
+  if (isG6Bundle(raw)) {
+    // the IPv6 GRE Forward bundle carries the link: nothing to fill in
+    $('joinFrpOpts').hidden = true;
+    $('jPortsWrap').hidden = true;
+    info.textContent = tr('', 'IPv6 GRE Forward bundle: it carries the link and its ports. Connect brings this side up next to the tunnels already here (nothing is replaced) and tells the Iran server, which checks the link and confirms it.') +
+      (isProLicensed('g6fwd') ? '' : ' ' + tr('', 'This server needs a Hashem Pro license for IPv6 GRE Forward.'));
+    info.hidden = false;
+    return;
+  }
   if (isBagherBundle(raw)) {
     // the Bagher bundle carries the ports, keys and pool: nothing to fill in
     $('joinFrpOpts').hidden = true;
@@ -3757,6 +3917,13 @@ $('joinBtn').onclick = async () => {
   b.disabled = true;
   const oldTxt = b.textContent;
   $('joinWarn').classList.add('hidden');
+  if (isG6Bundle($('jToken').value.trim())) {
+    b.innerHTML = '<span class="ent-spinner"></span> ' + esc(tr('', 'Connecting…'));
+    await g6ForeignImport($('jToken').value.trim());
+    b.disabled = false;
+    b.textContent = oldTxt;
+    return;
+  }
   if (isBagherBundle($('jToken').value.trim())) {
     b.innerHTML = '<span class="ent-spinner"></span> ' + esc(tr('', 'Connecting…'));
     await bagherForeignConnectClick($('jToken').value.trim());
@@ -3794,7 +3961,7 @@ $('joinBtn').onclick = async () => {
         $('jPorts').value = bundle.rawPorts || bundle.ports.join(', ');
       }
     }
-    const ports = $('jPorts').value.trim() || ((st.proxy_ports || []).join(', ') || (st.proxies || []).join(', '));
+    const ports = $('jPorts').value.trim() || compactPorts(tunnelPortEntries(st)).join(', ');
     if (!token) {
       const w = $('joinWarn');
       w.textContent = tr('', 'Paste the bundle from the Iran server first: its Setup tab after Apply Setup, or Copy Bundle on its Tunnel tab.');
@@ -3878,7 +4045,7 @@ function doLogin() {
     try {
       await api('/api/login', {username: $('u').value, password: $('p').value, code: $('totpCode').value.trim()});
       $('p').value = ''; $('totpCode').value = ''; $('codeField').classList.add('hidden'); $('loginErr').textContent = '';
-      showApp(); refresh(); loadSetupDefaults(); loadVersion(); accessRefresh(); termFlagRefresh(); tlsRefresh(); twofaRefresh(); idleRefresh(); termAllowRefresh(); alertsRefresh(); metricsRefresh(); histRefresh(); advisorRefresh();
+      showApp(); refresh(); loadSetupDefaults(); loadVersion(); accessRefresh(); termFlagRefresh(); tlsRefresh(); twofaRefresh(); idleRefresh(); termAllowRefresh(); alertsRefresh(); tgbRefresh(); metricsRefresh(); histRefresh(); advisorRefresh();
       nodePickLoad(); // a node chosen before the login reopens
       migrateBannerLoad();
     } catch(e) {
@@ -4097,11 +4264,8 @@ $('refreshBtn').onclick = async () => {
   try { await refresh(); } finally { b.classList.remove('spin'); }
 };
 $('removeTunnelBtn').onclick = async () => {
-  // peers other than the first tunnel itself (peer 1 on the legacy names)
-  const others = (tunPeerCache || []).filter(p => !p.legacy && p.gre_if !== 'gre-tunnel').length;
-  if (!await entConfirm(tr('', 'Remove Tunnel?'), others
-    ? tr('', 'The first tunnel on this server is deleted: its GRE interface, tunnel service and their configs. The other tunnels keep running; remove each from its own card. The panel stays.')
-    : tr('', 'The tunnel on this server is deleted: its GRE interface, tunnel service and their configs. The other server keeps its side until you remove it there. The panel stays.'), tr('', 'Remove Tunnel'))) return;
+  if (!await entConfirm(tr('', 'Remove Tunnel?'),
+    tr('', 'The tunnel on this server is deleted: its GRE interface, tunnel service and their configs. The other server keeps its side until you remove it there. The panel stays.'), tr('', 'Remove Tunnel'))) return;
   const b = $('removeTunnelBtn');
   b.disabled = true;
   try {
@@ -4109,6 +4273,7 @@ $('removeTunnelBtn').onclick = async () => {
     showActOut(tr('', 'Remove Tunnel'), r.output || 'tunnel removed');
     toastOk(tr('', 'Tunnel removed'));
     refresh();
+    loadSetupDefaults();
   } catch(e) { toastErr('tunnel remove failed', e.message); }
   b.disabled = false;
 };
@@ -4345,8 +4510,103 @@ async function loadVersion(force) {
     chk.disabled = updState.busy;
     chk.textContent = tr('', 'Check Now');
   }
-  if (!$('tab-update').hidden) { loadRollback(); loadPeerVersion(); }
+  if (!$('tab-update').hidden) { loadRollback(); loadPeerVersion(); loadOtherServers(false); }
 }
+
+// ---- Settings → Danger Zone: remove every tunnel (danger.go) ----
+
+(() => {
+  const btn = $('dangerResetBtn'), phrase = $('dangerPhrase'), pass = $('dangerPass'), msg = $('dangerMsg');
+  if (!btn) return;
+  const PHRASE = 'DELETE ALL TUNNELS';
+  const sync = () => { btn.disabled = phrase.value.trim() !== PHRASE || !pass.value; };
+  phrase.addEventListener('input', sync);
+  pass.addEventListener('input', sync);
+  btn.addEventListener('click', async () => {
+    if (!await entConfirm(tr('', 'Remove Every Tunnel'),
+      tr('', 'Last check: every tunnel on this server is removed now and every user is cut off. This cannot be undone. Go on?'),
+      tr('', 'Remove Every Tunnel'))) return;
+    btn.disabled = true;
+    msg.textContent = tr('', 'Removing every tunnel… this can take a few minutes. Do not close this page.');
+    try {
+      const r = await api('/api/danger/reset-tunnels', { password: pass.value, confirm: phrase.value.trim(), backup: $('dangerBackup').checked });
+      const rows = (r.steps || []).map(s => (s.ok ? '\u2713 ' : '\u2717 ') + tr('', s.part) + (s.detail ? ': ' + s.detail : ''));
+      msg.innerHTML = rows.map(x => '<div>' + esc(x) + '</div>').join('') + (r.error ? '<div class="xr-err">' + esc(r.error) + '</div>' : '');
+      if (r.error) toastErr(tr('', 'Nothing was removed'), r.error);
+      else if (r.failed) toastWarn(tr('', 'Some tunnels were not removed'), tr('', 'See the list under the button.'));
+      else toastOk(tr('', 'Every tunnel was removed'), tr('', 'The panel keeps running.'));
+      if (!r.error) { phrase.value = ''; pass.value = ''; }
+      if (typeof refresh === 'function') refresh();
+    } catch (e) {
+      msg.textContent = e.message || String(e);
+      toastErr(tr('', 'Cannot remove the tunnels'), e.message || String(e));
+    }
+    sync();
+  });
+})();
+
+// ---- the other servers: linked Iran hubs and this server's foreign servers (update_remote.go) ----
+
+let _updOthersTimer = null, _updOthersRan = false;
+const UPD_KIND = { hub: 'Iran hub', foreign: 'Foreign server' };
+const UPD_STEP = { waiting: ['info', 'Waiting'], updating: ['warn', 'Updating'], done: ['ok', 'Done'], failed: ['err', 'Failed'] };
+async function loadOtherServers(fresh) {
+  const card = $('updOthersCard');
+  if (!card) return;
+  let d;
+  try { d = await api('/api/update/remote' + (fresh ? '?refresh=1' : '')); } catch (e) { $('updOthersMsg').textContent = e.message; return; }
+  const srv = d.servers || [], job = d.job || {}, steps = job.steps || [];
+  if (!_nodes && typeof loadNodes === 'function') { try { await loadNodes(); } catch (_) { /* not a central */ } }
+  const central = !!(_nodes && _nodes.role === 'central');
+  card.hidden = !srv.length && !central;
+  $('updOthersNodes').classList.toggle('hidden', !central);
+  const stepOf = k => steps.find(x => x.key === k);
+  $('updOthers').innerHTML = srv.map(s => {
+    const st = stepOf(s.key), sv = st && UPD_STEP[st.state];
+    const ver = !s.reachable ? `<span class="badge err">${esc(tr('', 'Not reachable'))}</span>`
+      : `<bdi class="lm-num" dir="ltr">${esc(s.version || '—')}</bdi> ` + (s.differs ? `<span class="badge warn">${esc(tr('', 'Different'))}</span>` : `<span class="badge ok">${esc(tr('', 'Same'))}</span>`);
+    const btn = s.reachable && s.differs && !job.running
+      ? `<button type="button" class="hashem-btn hashem-btn-secondary u-btn-30" onclick="updOthersRun([${jsArg(s.key)}])">${esc(tr('', 'Update'))}</button>` : '';
+    return `<div class="lm-row"><div class="lm-head"><div class="lm-name"><b>${esc(s.name)}</b>
+      <small class="lm-num">${esc([tr('', UPD_KIND[s.kind] || s.kind), s.addr || ''].filter(Boolean).join(' · '))}</small></div>
+      <span>${ver}</span></div>
+      ${s.error ? `<div class="qs-hint">${esc(s.error)}</div>` : ''}
+      ${sv ? `<div class="qs-hint"><span class="badge ${sv[0]}">${esc(tr('', sv[1]))}</span> ${esc(st.detail || '')}</div>` : ''}
+      ${btn ? `<div class="lm-acts">${btn}</div>` : ''}</div>`;
+  }).join('') || `<div class="qs-hint">${esc(tr('', 'This server has no linked Iran hub and no foreign server to update. Nodes are updated with Update Nodes.'))}</div>`;
+  const differ = srv.filter(s => s.reachable && s.differs);
+  $('updOthersAll').hidden = !differ.length || !!job.running;
+  $('updOthersAll').textContent = tr('', 'Update All') + (differ.length ? ' (' + differ.length + ')' : '');
+  $('updOthersMsg').textContent = job.running ? tr('', 'Updating the other servers one at a time…') : '';
+  clearTimeout(_updOthersTimer);
+  if (job.running) { _updOthersRan = true; _updOthersTimer = setTimeout(() => { if (!$('tab-update').hidden || _updOthersRan) loadOtherServers(false); }, 4000); }
+  else if (_updOthersRan) {
+    _updOthersRan = false;
+    const bad = steps.filter(x => x.state === 'failed').length, ok = steps.filter(x => x.state === 'done').length;
+    if (bad) toastWarn(tr('', 'Some servers were not updated'), ok + ' ' + tr('', 'done') + ', ' + bad + ' ' + tr('', 'failed'));
+    else toastOk(tr('', 'The other servers are updated'), ok + ' ' + tr('', 'done'));
+    if (typeof loadClusterStatus === 'function' && !$('tab-cluster').hidden) loadClusterStatus();
+  }
+}
+async function updOthersRun(keys) {
+  const n = keys ? keys.length : (($('updOthersAll').textContent.match(/\d+/) || [])[0] || '');
+  if (!await entConfirm(tr('', 'Update the other servers'),
+    docTpl('Update {0} server(s) to {1}? They are updated one at a time; only their panels restart, tunnels keep running.', [n, updState.current || tr('', 'this server\'s version')]),
+    tr('', 'Update'))) return;
+  try {
+    await api('/api/update/remote', keys ? { keys } : { all: true });
+    _updOthersRan = true;
+    toastOk(tr('', 'Updating the other servers'), tr('', 'Progress shows on the Update tab.'));
+  } catch (e) { toastErr(tr('', 'Cannot update the other servers'), e.message || String(e)); }
+  loadOtherServers(false);
+}
+function clRemoteUpdate(key) { updOthersRun([key]); }
+(() => { // app.js runs at the end of the body: the card is there
+  const r = $('updOthersRefresh'), a = $('updOthersAll'), n = $('updOthersNodes');
+  if (r) r.addEventListener('click', () => loadOtherServers(true));
+  if (a) a.addEventListener('click', () => updOthersRun(null));
+  if (n) n.addEventListener('click', () => { if (typeof nodeFleetUpdateOpen === 'function') nodeFleetUpdateOpen(); });
+})();
 
 async function loadPeerVersion() {
   let p;
@@ -4658,8 +4918,8 @@ function apRenderStatus() {
   const kpi = (l, v, k) => `<div class="cl-kpi ${k || ''}"><span>${esc(tr('', l))}</span><b>${esc(String(v))}</b></div>`;
   $('apKpis').innerHTML = kpi('Tunnels watched', watched + ' / ' + tuns.length) + kpi('Down now', downNow, downNow ? 'warn' : '') +
     kpi('Switched in 24 hours', r.switched_day || 0, r.switched_day ? 'ok' : '') + kpi('Runs without a way through', r.failed_day || 0, r.failed_day ? 'warn' : '');
-  $('apNotifyNote').textContent = r.notify_ready ? tr('', 'To the webhook of External alerts and the Telegram bot of the Watchdog.')
-    : tr('', 'Nothing to send to yet: set a webhook in External alerts or a Telegram bot in the Watchdog tab.');
+  $('apNotifyNote').textContent = r.notify_ready ? tr('', 'To the webhook of External alerts and the Telegram bot.')
+    : tr('', 'Nothing to send to yet: set a webhook in External alerts or pair an account with the Telegram bot (Settings).');
   $('apTunnels').innerHTML = tuns.map(t => apTunHTML(t, c)).join('') || `<div class="ap-empty">${esc(tr('', 'No tunnels yet.'))}</div>`;
   const ev = r.events || [];
   $('apEvents').innerHTML = ev.length ? ev.map(e => `<li class="ap-ev ev-${esc(e.kind)}"><span class="ap-ev-dot"></span><div>` +
@@ -4826,7 +5086,7 @@ async function alertsRefresh() {
     const r = await api('/api/alerts');
     $('alEnabled').checked = !!r.enabled; $('alWebhook').value = r.webhook_url || '';
     $('alTelegram').checked = !!r.telegram; $('alDegraded').checked = !!r.notify_degraded; $('alGap').value = r.min_gap_sec || 120;
-    $('alTgNote').textContent = r.telegram_configured ? '' : '(set bot token + chat id in the Watchdog tab first)';
+    $('alTgNote').textContent = r.telegram_configured ? '' : '(set up the Telegram bot first)';
   } catch(e) {}
 }
 $('alSave').onclick = async () => {
@@ -4839,6 +5099,80 @@ $('alSave').onclick = async () => {
 $('alTest').onclick = async () => {
   try { await api('/api/alerts', {action: 'test'}); toastOk('test alert sent'); }
   catch(e) { toastErr('test alert failed', e.message); }
+};
+
+// ---- Telegram bot (tgbot.go) ----
+function tgbRender(r) {
+  if (!r) return;
+  const st = { off: tr('', 'Off'), locked: tr('', 'Needs Hashem Pro'), starting: tr('', 'Starting'), running: tr('', 'Running'), error: tr('', 'Error') }[r.state] || r.state;
+  $('tgbState').textContent = st + (r.username ? ' · @' + r.username : '');
+  $('tgbState').className = 'badge ' + (r.state === 'running' ? 'ok' : r.state === 'error' ? 'err' : 'dim');
+  $('tgbEnabled').checked = !!r.enabled;
+  $('tgbLang').value = r.lang || 'fa';
+  $('tgbToken').placeholder = r.token_set ? r.token_masked : '123456:ABC-…';
+  if (document.activeElement !== $('tgbChat')) $('tgbChat').value = r.chat_id || '';
+  rtRender($('tgbRoute'), r.tunnels || [], { route: r.route, tunnel_id: r.tunnel_id, tunnel_port: r.tunnel_port }, true);
+  $('tgbProbeRow').classList.toggle('hidden', rtValue($('tgbRoute')).route !== 'tunnel');
+  $('tgbVia').textContent = r.via ? (r.via === 'direct' ? tr('', 'Connected directly') : tr('', 'Connected through') + ' ' + r.via_name) : '';
+  $('tgbMsg').textContent = r.error ? tr('', 'Last error') + ': ' + r.error : (!r.token_set ? tr('', 'Paste the token @BotFather gave you, then pair your account.') : (r.alerts_to ? '' : tr('', 'Alerts go to no one yet: pair an account or set an alert chat.')));
+  const users = r.users || [];
+  $('tgbUsers').innerHTML = users.length ? '<div class="set-sub">' + users.map(u =>
+    '<div class="qs-actions"><span>' + esc(u.name) + ' · ' + esc(String(u.id)) + ' · ' + esc(u.role === 'admin' ? tr('', 'Admin') : tr('', 'Viewer')) + '</span>' +
+    '<button class="hashem-btn hashem-btn-secondary" data-tgb-role="' + esc(String(u.id)) + '" data-role="' + (u.role === 'admin' ? 'viewer' : 'admin') + '">' + esc(u.role === 'admin' ? tr('', 'Make Viewer') : tr('', 'Make Admin')) + '</button>' +
+    '<button class="hashem-btn hashem-btn-secondary" data-tgb-mute="' + esc(String(u.id)) + '" data-act="' + (u.mute ? 'unmute' : 'mute') + '">' + esc(u.mute ? tr('', 'Send Alerts') : tr('', 'Mute Alerts')) + '</button>' +
+    '<button class="hashem-btn hashem-btn-secondary" data-tgb-remove="' + esc(String(u.id)) + '">' + esc(tr('', 'Remove')) + '</button></div>').join('') + '</div>'
+    : '<div class="ent-help">' + esc(tr('', 'No Telegram account is paired yet.')) + '</div>';
+}
+async function tgbRefresh() {
+  try { tgbRender(await api('/api/telegram-bot')); } catch (e) {}
+}
+$('tgbSave').onclick = async () => {
+  if ($('tgbEnabled').checked && !isProLicensed('telegram_bot')) { openBagherLicModal('telegram_bot'); return; }
+  const body = { enabled: $('tgbEnabled').checked, lang: $('tgbLang').value };
+  const tok = $('tgbToken').value.trim();
+  if (tok) body.token = tok;
+  body.chat_id = $('tgbChat').value.trim();
+  const v = rtValue($('tgbRoute'));
+  body.route = v.route;
+  if (v.tunnel_id != null) body.tunnel_id = v.tunnel_id; else if (v.tunnel_port) body.tunnel_port = v.tunnel_port;
+  // nothing but the switch or the language changed: those need no license
+  if (!isProLicensed('telegram_bot')) { delete body.token; delete body.chat_id; delete body.route; delete body.tunnel_id; delete body.tunnel_port; }
+  $('tgbRoute').dataset.touched = '';
+  try { tgbRender(await api('/api/telegram-bot', body)); $('tgbToken').value = ''; toastOk(tr('', 'Telegram bot saved')); }
+  catch (e) { toastErr(tr('', 'Telegram bot'), e.message); }
+};
+$('tgbRoute').addEventListener('change', () => {
+  const v = rtValue($('tgbRoute'));
+  $('tgbProbeRow').classList.toggle('hidden', v.route !== 'tunnel');
+  $('tgbProbeOut').textContent = '';
+  if (v.route === 'tunnel') $('tgbProbe').click();
+});
+$('tgbProbe').onclick = () => routeProbe(rtValue($('tgbRoute')), $('tgbProbeOut'), 'telegram');
+$('tgbTest').onclick = async () => {
+  try { const r = await api('/api/telegram-bot', { action: 'test' }); tgbRender(r); toastOk(tr('', 'The bot answers') + (r.test_bot ? ': @' + r.test_bot : ''), tr('', 'Test messages sent') + ': ' + (r.test_sent || 0)); }
+  catch (e) { toastErr(tr('', 'Telegram bot'), e.message); }
+};
+$('tgbPair').onclick = async () => {
+  if (!isProLicensed('telegram_bot')) { openBagherLicModal('telegram_bot'); return; }
+  try {
+    const r = await api('/api/telegram-bot', { action: 'pair', role: $('tgbRole').value });
+    tgbRender(r);
+    const how = r.link ? tr('', 'Open this link in Telegram') + ': ' + r.link : tr('', 'Send this to your bot in Telegram') + ': /start ' + r.code;
+    $('tgbCode').textContent = tr('', 'Pairing code') + ': ' + r.code + ' · ' + how + ' · ' + tr('', 'It works once, for 10 minutes.');
+  } catch (e) { toastErr(tr('', 'Telegram bot'), e.message); }
+};
+$('tgbUsers').onclick = async (ev) => {
+  const rm = ev.target.closest('[data-tgb-remove]'), ro = ev.target.closest('[data-tgb-role]'), mu = ev.target.closest('[data-tgb-mute]');
+  try {
+    if (rm) {
+      if (!await entConfirm(tr('', 'Remove this Telegram account?'), tr('', 'It can no longer use the bot.'), tr('', 'Remove'))) return;
+      tgbRender(await api('/api/telegram-bot', { action: 'remove-user', id: Number(rm.dataset.tgbRemove) }));
+    } else if (mu) {
+      tgbRender(await api('/api/telegram-bot', { action: mu.dataset.act, id: Number(mu.dataset.tgbMute) }));
+    } else if (ro) {
+      tgbRender(await api('/api/telegram-bot', { action: 'set-role', id: Number(ro.dataset.tgbRole), role: ro.dataset.role }));
+    }
+  } catch (e) { toastErr(tr('', 'Telegram bot'), e.message); }
 };
 
 // ---- panel access settings (port / username / base path) ----
@@ -5656,6 +5990,9 @@ const SW_FAMS = [
   ] },
   { eng: 'gre-backhaul', name: 'Backhaul over GRE', sub: 'Backhaul inside GRE', gre: true, pro: true, opts: SW_BH },
   { eng: 'backhaul', name: 'Backhaul', sub: 'No GRE needed', pro: true, opts: SW_BH },
+  { eng: 'g6fwd', name: 'IPv6 GRE Forward', sub: 'When IPv4 between the servers carries no data', pro: true, opts: [
+    ['ip6gre', 'IPv6 GRE', "The tunnel's ports are forwarded in the kernel over GRE on IPv6. Its own carrier keeps running underneath, so going back only takes the link away.", ['IPv6', 'Kernel']],
+  ] },
 ];
 // "backhaul:tcpmux" -> "Backhaul · TCPMUX"
 function carrierText(id) {
@@ -5682,9 +6019,8 @@ function renderCarriers() {
   const hasMain = hasBaseTunnel(L);
   const iran = swIsIran(L) || peers.length > 0;
   const rows = [];
-  // The base tunnel has its own row unless a peer record already stands for it.
-  if (hasMain && L.carrier_id && !peers.some(p => p.legacy)) {
-    rows.push({ id: 0, name: tr('', iran ? 'Main tunnel' : 'Tunnel to Iran'), ip: L.remote_pub || '', state: vizState(L) || (L.frp_up ? 'ok' : 'down'), carrier: L.carrier_id });
+  if (hasMain && L.carrier_id) {
+    rows.push({ id: 0, name: L.name || tr('', iran ? 'Tunnel' : 'Tunnel to Iran'), ip: L.remote_pub || '', state: vizState(L) || (L.frp_up ? 'ok' : 'down'), carrier: L.carrier_id });
   }
   peers.forEach(p => rows.push({ id: p.id, name: p.name || ('peer-' + p.id), ip: p.remote_pub || '', state: vizState(p) || ((p.frp_up || p.gre_up) ? 'ok' : 'down'), carrier: tunnelCarrierId(p) }));
   card.classList.toggle('hidden', !rows.length);
@@ -5733,7 +6069,7 @@ async function openSwap(id) {
     return;
   }
   _sw.info = r;
-  $('swapTitle').textContent = tr('', 'Swap carrier') + ' — ' + (r.tunnel.main ? tr('', 'Main tunnel') : r.tunnel.name);
+  $('swapTitle').textContent = tr('', 'Swap carrier') + ' — ' + r.tunnel.name;
   if (r.job && r.job.state === 'running') {
     _sw.job = r.job;
     renderSwapProgress();
@@ -5781,13 +6117,17 @@ function renderSwapPick() {
   const info = _sw.info, t = info.tunnel, cur = info.current;
   const fams = SW_FAMS.map(f => {
     let why = '';
-    if (f.gre && !t.gre_ok) why = tr('', 'Needs GRE; this tunnel has none');
+    if (f.eng === 'g6fwd') {
+      if (info.ipv6 && !info.ipv6.local) why = tr('', 'This server has no public IPv6');
+    } else if (info.underlying) why = docTpl('The tunnel runs on IPv6 GRE Forward: go back to {0} first', [carrierText(info.underlying)]);
+    else if (f.gre && !t.gre_ok) why = tr('', 'Needs GRE; this tunnel has none');
     else if (!(f.eng === 'frp' ? info.bins.frps : info.bins.backhaul)) why = tr('', info.via_iran ? 'Not installed on this server or on the Iran server' : 'Not installed on this server');
-    const locked = f.pro && !info.backhaul_pro;
+    const locked = f.pro && !(f.eng === 'g6fwd' ? info.g6_pro : info.backhaul_pro);
     const opts = f.opts.map(o => {
       const id = f.eng + ':' + o[0];
       const isCur = id === cur, isSel = id === _sw.sel;
-      const off = isCur || !!why || locked;
+      const back = !!info.underlying && id === info.underlying; // leaving the link
+      const off = isCur || (!!why && !back) || locked;
       return `<button type="button" class="sw-opt${isCur ? ' cur' : ''}${isSel ? ' sel' : ''}" data-sw="${esc(id)}" aria-pressed="${isSel}"${off ? ' disabled' : ''}>
         <span class="sw-opt-h"><b data-no-i18n>${esc(o[1])}</b>${isCur ? `<span class="sw-badge">${esc(tr('', 'Current'))}</span>` : (locked ? '<span class="sw-badge pro">Pro</span>' : '')}</span>
         <span class="sw-opt-d">${esc(tr('', o[2]))}</span>
@@ -5853,6 +6193,10 @@ const SW_STEPS = {
   local: 'Switch this server',
   verify: 'Wait for the tunnel to connect',
   revert: 'Put both servers back',
+  // IPv6 GRE Forward
+  check: 'Check both servers and the data paths',
+  confirm: 'Confirm the foreign side',
+  rollback: 'Take both sides down',
 };
 // Steps as the foreign server sees a swap the Iran server runs.
 const SW_STEPS_FAR = {
@@ -5896,7 +6240,7 @@ function pollSwap(id) {
     clearInterval(_swTimer);
     _swTimer = null;
     renderCarriers();
-    const name = r.tunnel ? (r.tunnel.main ? tr('', 'Main tunnel') : r.tunnel.name) : '';
+    const name = r.tunnel ? r.tunnel.name : '';
     if (j.state === 'ok') toastOk(tr('', 'Carrier swapped'), name + ' · ' + carrierText(j.to));
     else if (j.state === 'reverted') toastWarn(tr('', 'Swap undone'), docTpl('{0} did not connect, so both servers went back to {1}.', [carrierText(j.to), carrierText(j.from)]));
     else if (j.state === 'manual') toastWarn(tr('', 'Switched here only'), tr('', 'Paste the new bundle into Setup on the foreign server.'));
@@ -5905,6 +6249,393 @@ function pollSwap(id) {
     loadTunnelHealth();
   }, 1000);
 }
+
+// ---------- IPv6 GRE Forward (Setup engine "IPv6 GRE"; links in the Tunnel tab) ----------
+// A tunnel for two servers whose IPv4 path carries no data while IPv6 does:
+// ip6gre between the public IPv6 addresses, the ports DNAT'd on the Iran side
+// (g6fwd*.go). It is made like every other tunnel: Setup on the Iran server
+// (engine IPv6 GRE), then the bundle in the foreign server's Setup, unless
+// the foreign panel already answers over a tunnel. The links show and run in
+// the Tunnel tab. Hashem Pro, on both servers; stop and remove are free.
+let _g6 = null;            // last GET /api/g6fwd
+let _g6Timer = null;       // job poll
+let _g6SetupLink = 0;      // the link the Setup form just started
+const _g6Live = {};        // link id -> live view
+
+const G6_STEPS = {
+  check: 'Check both servers and the data paths',
+  foreign: 'Bring up the foreign side',
+  local: 'Bring up this side',
+  verify: 'Ping and data through the link',
+  confirm: 'Confirm the foreign side',
+  rollback: 'Take both sides down',
+};
+
+// loadG6 reads the links and draws them where they show: the Tunnel tab and
+// the Setup form (its target list and the progress of the link it started).
+async function loadG6() {
+  try {
+    _g6 = await api('/api/g6fwd');
+  } catch (e) {
+    if ($('tunG6Cards')) $('tunG6Cards').innerHTML = '';
+    return;
+  }
+  renderG6();
+  if ((_g6.links || []).some(l => l.job && l.job.state === 'running')) g6Poll();
+}
+
+function g6StateText(l) {
+  return {
+    up: tr('', 'Up'), pending: tr('', 'Starting…'), waiting: tr('', 'Waiting for the foreign server'),
+    down: tr('', 'Stopped'), failed: tr('', 'Failed'), new: tr('', 'Not started'),
+  }[l.state] || l.state;
+}
+
+function g6PortsText(ps) {
+  return (ps || []).map(p => {
+    let s = String(p.port) + (p.to ? '→' + p.to : '') + '/' + p.proto;
+    if (p.nat_back) s += ' +NAT';
+    return s;
+  }).join(', ');
+}
+
+function g6TestsTable(ts) {
+  if (!ts || !ts.length) return '';
+  const fam = { ipv4: 'IPv4', ipv6: 'IPv6', tunnel: tr('', 'Through the link') };
+  const rows = ts.map(t => `<tr><td>${esc(fam[t.family] || t.family)}</td><td>${esc(t.proto.toUpperCase())}</td><td data-no-i18n>${t.size} B</td>
+    <td class="${t.ok ? 'g6-ok' : 'g6-bad'}">${t.ok ? esc(tr('', 'Passes')) + (t.ms ? ` <span data-no-i18n>${t.ms} ms</span>` : '') : esc(tr('', 'Fails')) + ` <small data-no-i18n>${esc(t.error || '')}</small>`}</td></tr>`).join('');
+  return `<table class="sp-ttable g6-tests"><thead><tr><th>${esc(tr('', 'Path'))}</th><th>${esc(tr('', 'Protocol'))}</th><th>${esc(tr('', 'Size'))}</th><th>${esc(tr('', 'Result'))}</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function g6JobBlock(j) {
+  if (!j) return '';
+  const icon = s => s === 'ok' ? '<svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></svg>'
+    : s === 'fail' ? '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>'
+    : s === 'run' ? '<span class="ent-spinner"></span>' : '';
+  const steps = (j.steps || []).map(s => `<li class="sw-step ${esc(s.state)}"><span class="sw-step-ic">${icon(s.state)}</span>
+      <div><b>${esc(tr('', G6_STEPS[s.key] || s.key))}</b>${s.detail ? `<small data-no-i18n>${esc(s.detail)}</small>` : ''}</div></li>`).join('');
+  let res = '';
+  if (j.state === 'ok') res = `<div class="sw-result ok">${esc(tr('', 'Done.'))}</div>`;
+  else if (j.state === 'rolled_back') res = `<div class="sw-result warn">${esc(tr('', 'It did not work, so both servers were put back as they were.'))}<small data-no-i18n>${esc(j.error || '')}</small></div>`;
+  else if (j.state === 'failed') res = `<div class="sw-result err" data-no-i18n>${esc(j.error || '')}</div>`;
+  const warn = (j.warnings || []).length ? `<div class="sw-result warn"><b>${esc(tr('', 'On the foreign server'))}</b>${j.warnings.map(w => `<small data-no-i18n>${esc(w)}</small>`).join('')}</div>` : '';
+  return `<ol class="sw-steps">${steps}</ol>${res}${warn}${g6TestsTable(j.tests)}`;
+}
+
+function g6HealthBlock(v) {
+  if (!v) return '';
+  const h = v.health || {}, p = v.peer_health;
+  const dot = (on, label) => `<span class="sp-hdot ${on ? 'on' : 'off'}"></span>${esc(label)}`;
+  const ctr = (h.counters || []).map(c => `<span class="g6-ctr" data-no-i18n>${esc(c.rule)}: ${c.packets} pkts / ${fmtBytes(c.bytes)}</span>`).join('');
+  const errs = (h.rx_errors || 0) + (h.tx_errors || 0), drops = (h.rx_dropped || 0) + (h.tx_dropped || 0);
+  let out = `<div class="sp-health">
+      ${dot(h.unit, tr('', 'Service'))}
+      ${dot(h.dev, tr('', 'Device'))}
+      ${dot(h.ping_ok, h.ping_ok ? docTpl('Ping {0} ms', [Number(h.ping_ms).toFixed(1)]) : tr('', 'No ping'))}
+      <span class="sp-hs" data-no-i18n>RX ${fmtBytes(h.rx_bytes || 0)} · TX ${fmtBytes(h.tx_bytes || 0)}</span>
+      <span class="sp-hs ${errs || drops ? 'g6-bad' : ''}">${esc(docTpl('Errors {0}, dropped {1}', [errs, drops]))}</span>
+    </div>`;
+  if (ctr) out += `<div class="g6-ctrs">${ctr}</div>`;
+  if (h.local6_now) out += `<div class="sw-result warn">${esc(docTpl("This server's IPv6 is now {0}; the link follows it within two minutes.", [h.local6_now]))}</div>`;
+  const warns = (h.warnings || []).concat((p && p.warnings) || []);
+  if (warns.length) out += `<div class="sw-result warn"><b>${esc(tr('', 'Ports with no service behind them on the foreign server'))}</b>${warns.map(w => `<small data-no-i18n>${esc(w)}</small>`).join('')}</div>`;
+  if (p) out += `<div class="sp-health"><b>${esc(tr('', 'Foreign side'))}</b>${dot(p.unit, tr('', 'Service'))}${dot(p.ping_ok, p.ping_ok ? docTpl('Ping {0} ms', [Number(p.ping_ms).toFixed(1)]) : tr('', 'No ping'))}</div>`;
+  else if (v.peer_error) out += `<div class="sw-result warn">${esc(tr('', 'The foreign panel did not answer'))}<small data-no-i18n>${esc(v.peer_error)}</small></div>`;
+  return out;
+}
+
+function g6LinkCard(l) {
+  const iran = l.role === 'iran';
+  const running = l.job && l.job.state === 'running';
+  const cls = l.state === 'up' ? 'ok' : l.state === 'failed' ? 'err' : l.state === 'pending' || l.state === 'waiting' ? 'warn' : 'dim';
+  const carries = l.tunnel ? `<span class="sw-badge">${esc(docTpl('Carries tunnel {0}', [l.tunnel_name || String(l.tunnel - 1)]))}</span>` : '';
+  const btn = (act, label, kind) => `<button type="button" class="hashem-btn hashem-btn-${kind || 'secondary'} u-btn-30${act === 'remove' ? ' g6-danger' : ''}" data-g6="${act}" data-id="${l.id}">${esc(tr('', label))}</button>`;
+  const acts = [];
+  if (!running) {
+    acts.push(btn('live', 'Live status'));
+    if (iran) {
+      if (l.remote6) acts.push(btn('test', 'Test data paths'));
+      if (!l.tunnel) acts.push(btn('edit', 'Edit'));
+      if (l.enabled) acts.push(btn('stop', 'Stop', 'ghost'));
+      else if (l.remote6) acts.push(btn('start', 'Start', 'primary'));
+      if (l.state === 'waiting' && l.bundle) acts.push(btn('bundle', 'Copy Bundle'));
+    } else if (l.enabled) {
+      acts.push(btn('stop', 'Stop', 'ghost'));
+    }
+    if (!l.tunnel) acts.push(btn('remove', 'Remove', 'ghost'));
+  }
+  const waiting = iran && l.state === 'waiting' && !l.remote6
+    ? `<div class="sw-result warn">${esc(tr('', 'Paste the bundle into the foreign server\'s Setup (Foreign). That server tells this one when it is up. If it cannot reach this panel, enter its IPv6 with Edit and press Start within 5 minutes of the paste.'))}</div>` : '';
+  const live = _g6Live[l.id];
+  return `<div class="g6-link" id="g6Link${l.id}">
+    <div class="g6-head"><b data-no-i18n>${esc(l.name || ('IPv6 GRE #' + l.id))}</b> <span class="badge ${cls}">${esc(g6StateText(l))}</span>
+      <span class="sw-badge">IPv6 GRE</span><span class="sw-badge">${esc(iran ? tr('', 'Iran side') : tr('', 'Foreign side'))}</span>${carries}</div>
+    <dl class="g6-facts" data-no-i18n>
+      <dt>${esc(tr('', 'This server'))}</dt><dd class="u-mono">${esc(l.local6 || '—')}</dd>
+      <dt>${esc(tr('', 'Other server'))}</dt><dd class="u-mono">${esc(l.remote6 || tr('', 'learned from the bundle import'))}${l.remote4 ? ' · ' + esc(l.remote4) : ''}</dd>
+      <dt>${esc(tr('', 'Device'))}</dt><dd class="u-mono">h6f${l.id} · key ${l.key} · ${esc(l.iran_in)} ⇄ ${esc(l.foreign_in)} · MTU ${l.mtu}</dd>
+      ${iran ? `<dt>${esc(tr('', 'Ports'))}</dt><dd class="u-mono">${esc(g6PortsText(l.ports) || '—')}</dd>` : ''}
+    </dl>
+    ${l.last_error ? `<div class="sw-result err" data-no-i18n>${esc(l.last_error)}</div>` : ''}
+    ${waiting}
+    ${l.job ? g6JobBlock(l.job) : ''}
+    ${live ? g6HealthBlock(live) : ''}
+    <div class="sp-acts">${acts.join('')}</div>
+    <div id="g6Edit${l.id}"></div>
+  </div>`;
+}
+
+// renderG6 draws the links in the Tunnel tab (an edit form that is open
+// stays open) and the Setup form's parts that follow them.
+function renderG6() {
+  const d = _g6 || {};
+  const box = $('tunG6Cards');
+  if (box) {
+    const open = {};
+    box.querySelectorAll('[id^="g6Edit"]').forEach(e => { if (e.innerHTML) open[e.id] = e.innerHTML; });
+    const man = d.manual || {};
+    const manual = man.found ? `<div class="sw-result warn"><b>${esc(tr('', 'A hand-made tunnel of this kind was found'))}</b>
+        <small data-no-i18n>${esc([man.unit, man.script, man.dev && ('device ' + man.dev), man.key && ('key ' + man.key), man.table && ('table ' + man.table), (man.nets || []).join(' '), (man.ports || []).length && ('ports ' + man.ports.join(', '))].filter(Boolean).join(' · '))}</small>
+        <small>${esc(tr('', 'The panel never changes or removes it. Its device, key, network, routing table and ports are kept out of every new link.'))}</small></div>` : '';
+    const links = d.links || [];
+    box.innerHTML = links.length || manual
+      ? `<div class="ent-sec-label u-mt-6">${esc(tr('', 'IPv6 GRE Forward links'))}</div>${manual}<div class="g6-links">${links.map(g6LinkCard).join('')}</div>` : '';
+    Object.keys(open).forEach(id => {
+      const e = $(id);
+      if (e) { e.innerHTML = open[id]; g6BindEdit(+id.slice(6)); }
+    });
+  }
+  g6SetupSync();
+}
+
+// g6Action runs a button of a link card (Tunnel tab).
+async function g6Action(act, id) {
+  const l = ((_g6 && _g6.links) || []).find(x => x.id === id);
+  if (!l) return;
+  if (act === 'live') {
+    try {
+      const r = await api('/api/g6fwd?live=1&id=' + id);
+      _g6Live[id] = (r.links || [])[0];
+      renderG6();
+    } catch (e) { toastErr(tr('', 'Could not read the link'), e.message); }
+    return;
+  }
+  if (act === 'bundle') {
+    copyTextSafe(l.bundle, tr('', 'Bundle copied'), tr('', 'Paste it on the foreign server.'));
+    return;
+  }
+  // making, starting, editing and testing a link is Pro (stop and remove are not)
+  if ((act === 'start' || act === 'test' || act === 'edit') && !isProLicensed('g6fwd')) { openBagherLicModal('g6fwd'); return; }
+  if (act === 'edit') {
+    const box = $('g6Edit' + id);
+    if (box.innerHTML) { box.innerHTML = ''; return; }
+    const r6 = !l.enabled ? `<div class="fg"><label class="qs-label" for="g6EdR6${id}">${esc(tr('', "The foreign server's IPv6"))}</label>
+      <input class="hashem-input u-ltr u-mono" id="g6EdR6${id}" value="${esc(l.remote6 || '')}" placeholder="2001:db8::20" autocomplete="off"></div>` : '';
+    box.innerHTML = `<div class="qs-row u-mt-8">
+      <div class="fg"><label class="qs-label" for="g6EdPorts${id}">${esc(tr('', 'Ports'))}</label>
+        <input class="hashem-input u-ltr u-mono" id="g6EdPorts${id}" value="${esc(g6SpecOf(l.ports))}"></div>
+      <div class="fg"><label class="qs-label" for="g6EdMTU${id}">MTU</label>
+        <input class="hashem-input u-ltr u-mono" id="g6EdMTU${id}" value="${l.mtu}" inputmode="numeric"></div>
+      ${r6}</div>
+      <p class="qs-hint">${esc(tr('', 'Like 443/tcp, 1050/udp+nat, 8080=80/tcp (+nat: NAT back for UDP).'))}</p>
+      <div class="sp-acts"><button type="button" class="hashem-btn hashem-btn-primary u-btn-30" id="g6EdSave${id}">${esc(tr('', l.enabled ? 'Save and apply on both servers' : 'Save'))}</button></div>`;
+    g6BindEdit(id);
+    return;
+  }
+  if (act === 'remove' || act === 'stop') {
+    const q = act === 'remove'
+      ? tr('', 'Remove this link on both servers? Its ports stop being forwarded at once.')
+      : tr('', 'Stop this link on both servers? Its ports stop being forwarded at once.');
+    if (!await entConfirm(tr('', act === 'remove' ? 'Remove link' : 'Stop link'), q, tr('', act === 'remove' ? 'Remove' : 'Stop'))) return;
+  }
+  try {
+    await api('/api/g6fwd', { action: act, id });
+    delete _g6Live[id];
+    await loadG6();
+    g6Poll();
+  } catch (e) {
+    if (e.code === 'E-LIC-01') openBagherLicModal('g6fwd');
+    toastErr(tr('', 'Failed'), e.message);
+  }
+}
+
+function g6BindEdit(id) {
+  const save = $('g6EdSave' + id);
+  if (!save) return;
+  save.onclick = async () => {
+    const req = { action: 'edit', id, ports: $('g6EdPorts' + id).value, mtu: parseInt($('g6EdMTU' + id).value, 10) || 0 };
+    if ($('g6EdR6' + id)) req.remote6 = $('g6EdR6' + id).value.trim();
+    try {
+      await api('/api/g6fwd', req);
+      $('g6Edit' + id).innerHTML = '';
+      await loadG6();
+      g6Poll();
+      toastOk(tr('', 'Saved'), '');
+    } catch (e) { toastErr(tr('', 'Not saved'), e.message); }
+  };
+}
+
+function g6SpecOf(ps) {
+  return (ps || []).map(p => String(p.port) + (p.to ? '=' + p.to : '') + '/' + p.proto + (p.nat_back ? '+nat' : '')).join(', ');
+}
+
+// g6Poll follows running jobs while the Tunnel tab or Setup shows them.
+function g6Poll() {
+  clearInterval(_g6Timer);
+  _g6Timer = setInterval(async () => {
+    const shown = ['tab-tunnel', 'tab-setup'].some(id => $(id) && !$(id).hidden);
+    if (!shown) { clearInterval(_g6Timer); _g6Timer = null; return; }
+    try { _g6 = await api('/api/g6fwd'); } catch (_) { return; }
+    renderG6();
+    if (!(_g6.links || []).some(l => l.job && l.job.state === 'running')) {
+      clearInterval(_g6Timer); _g6Timer = null;
+      if (typeof refresh === 'function') refresh();
+    }
+  }, 1200);
+}
+
+// ---- Setup: engine "IPv6 GRE" (Iran side) ----
+
+// g6SetupSync fills the Setup form from the last read: the foreign servers
+// this panel already reaches (no bundle needed then), this server's IPv6,
+// the default MTU and the progress of the link the form started.
+function g6SetupSync() {
+  const d = _g6 || {};
+  const sel = $('g6Target');
+  if (sel) {
+    const cur = sel.value;
+    const ts = d.targets || [];
+    sel.innerHTML = `<option value="bundle">${esc(tr('', 'A new server: paste the bundle there'))}</option>` +
+      ts.map(t => `<option value="${t.tunnel}" data-r6="${esc(t.remote6 || '')}">${esc(docTpl('{0} ({1}), over its tunnel', [t.name || tr('', 'tunnel'), t.remote4]))}</option>`).join('');
+    if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
+    if ($('g6TargetWrap')) $('g6TargetWrap').classList.toggle('hidden', !ts.length);
+    g6TargetSync();
+  }
+  const fill = (id, v) => { const el = $(id); if (el && !el.value && v) el.value = v; };
+  fill('g6Local6', d.local6 || (setupDefaults && setupDefaults.local_public6));
+  if ($('g6MTU') && d.mtu) $('g6MTU').placeholder = String(d.mtu.default || 1380);
+  const out = $('g6SetupJob');
+  if (out && _g6SetupLink) {
+    const l = (d.links || []).find(x => x.id === _g6SetupLink);
+    out.innerHTML = l && l.job ? g6JobBlock(l.job) : '';
+    out.classList.toggle('hidden', !(l && l.job));
+  }
+}
+
+function g6TargetSync() {
+  const sel = $('g6Target');
+  if (!sel) return;
+  const o = sel.selectedOptions[0];
+  const bundle = sel.value === 'bundle';
+  if ($('g6Remote6') && o && !bundle && o.dataset.r6 && !$('g6Remote6').value) $('g6Remote6').value = o.dataset.r6;
+  if ($('g6Remote6Hint')) $('g6Remote6Hint').textContent = bundle
+    ? tr('', 'Optional: the foreign server tells this one its IPv6 when it imports the bundle.')
+    : tr('', 'Optional: asked from the foreign panel over its tunnel.');
+  if ($('sRole').value !== 'foreign' && $('sEngine').value === 'g6fwd') renderSetupLock();
+}
+if ($('g6Target')) $('g6Target').addEventListener('change', g6TargetSync);
+if ($('g6Udp')) $('g6Udp').addEventListener('change', () => {
+  if ($('g6UdpHint')) $('g6UdpHint').textContent = $('g6Udp').checked
+    ? tr('', 'UDP goes back through the link (NAT back), so a service listening on 0.0.0.0 answers. The foreign service then sees the Iran server\'s inner address for UDP; TCP always keeps the user\'s real IP.')
+    : tr('', 'TCP only. The foreign service sees the user\'s real IP.');
+});
+if ($('g6LicOpenBtn')) $('g6LicOpenBtn').onclick = () => openBagherLicModal('g6fwd');
+
+// g6SetupSpec turns Setup's ports ("443, 2083=8443, 10000-10010") into the
+// link's: TCP, or TCP and UDP with NAT back; an entry that already names its
+// protocol ("1050/udp+nat") is kept as written.
+function g6SetupSpec(raw, udp) {
+  return raw.split(/[\s,;]+/).filter(Boolean).map(p => /\//.test(p) ? p : p + (udp ? '/both+nat' : '/tcp')).join(', ');
+}
+
+async function g6SetupApply() {
+  if (!isProLicensed('g6fwd')) { openBagherLicModal('g6fwd'); return; }
+  const raw = $('g6Ports').value.trim();
+  const w = $('setupWarn');
+  w.classList.add('hidden');
+  if (!raw) {
+    w.textContent = tr('', 'Enter the ports to forward.');
+    w.classList.remove('hidden');
+    $('g6Ports').focus();
+    return;
+  }
+  const req = {
+    action: 'create',
+    name: $('g6Name').value.trim(),
+    local6: $('g6Local6').value.trim(),
+    remote6: $('g6Remote6').value.trim(),
+    ports: g6SetupSpec(raw, $('g6Udp').checked),
+    mtu: parseInt($('g6MTU').value, 10) || 0,
+  };
+  const t = $('g6Target') ? $('g6Target').value : 'bundle';
+  if (t && t !== 'bundle') req.target = parseInt(t, 10);
+  const btn = $('setupBtn');
+  const oldTxt = btn.textContent;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="ent-spinner"></span> ' + esc(tr('', 'Checking…'));
+  $('setupBundle').classList.add('hidden');
+  $('setupOut').classList.add('hidden');
+  try {
+    const r = await api('/api/g6fwd', req);
+    _g6SetupLink = (r.link && r.link.id) || 0;
+    if (r.bundle) {
+      renderBundleBox($('setupBundle'), r.bundle);
+      toastOk(tr('', 'The link is ready on this side'), tr('', 'Copy the bundle to the foreign server.'));
+    } else {
+      toastOk(tr('', 'Checking both servers'), tr('', 'The link comes up on both servers once the checks pass.'));
+    }
+    $('g6Ports').value = '';
+    $('g6Name').value = '';
+    await loadG6();
+    g6Poll();
+  } catch (e) {
+    w.textContent = e.message;
+    w.classList.remove('hidden');
+    if (e.code === 'E-LIC-01') openBagherLicModal('g6fwd');
+    toastErr(tr('', 'The link was not made'), e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = oldTxt;
+    renderSetupLock();
+  }
+}
+
+// ---- Setup: the hg6_ bundle on the foreign server ----
+const isG6Bundle = s => /^hg6_/.test(s || '');
+
+async function g6ForeignImport(bundle) {
+  if (!isProLicensed('g6fwd')) { openBagherLicModal('g6fwd'); return; }
+  const w = $('joinWarn'), out = $('joinOut');
+  w.classList.add('hidden');
+  try {
+    const r = await api('/api/g6fwd', { action: 'import', bundle });
+    out.classList.remove('hidden');
+    out.textContent = [tr('', 'This side is up. The Iran server checks the link and confirms it; a side that is not confirmed within 5 minutes goes down again.')]
+      .concat(r.warnings || []).join('\n');
+    toastOk(tr('', 'This side is up'), tr('', 'Waiting for the Iran server to confirm it.'));
+    $('jToken').value = '';
+    joinBundleSync();
+    loadG6();
+    refresh();
+  } catch (e) {
+    w.textContent = e.message;
+    w.classList.remove('hidden');
+    if (e.code === 'E-LIC-01') openBagherLicModal('g6fwd');
+    toastErr(tr('', 'The bundle was not imported'), e.message);
+  }
+}
+
+// Old links to the IPv6 GRE Forward tab land in Setup with the engine picked.
+function openG6Setup() {
+  goTab('setup');
+  setRole('iran');
+  setIranEngine('g6fwd');
+}
+
+$('tunG6Cards') && $('tunG6Cards').addEventListener('click', e => {
+  const b = e.target.closest('[data-g6]');
+  if (b) g6Action(b.dataset.g6, +b.dataset.id);
+});
 
 // ---------- Spoof Tunnel (tab-spoof) ----------
 // An IP-spoofing UDP pipe (ParsaKSH/spoof-tunnel) wrapped with WireGuard. The
@@ -6393,7 +7124,7 @@ function xrLinkCard(l, compact) {
     iranSub: iranAddr + (rev ? tp : ''), forSub: forAddr + (rev ? '' : tp),
   });
   const badge = { ok: ['ok', 'Connected'], warn: ['warn', link === 'listening' ? 'Ready' : 'Checking…'], down: ['err', 'No connection'], off: ['dim', 'Stopped'] }[state];
-  const ports = (l.ports || []).map(p => `<span class="tv-port" data-no-i18n>${p}</span>`).join('');
+  const ports = compactPorts(l.ports).map(p => `<span class="tv-port" data-no-i18n>${esc(p)}</span>`).join('');
   const err = (state === 'down' && h.error) ? `<div class="xr-err" data-no-i18n>${esc(tr('', h.error))}</div>` : '';
   const head = `<b data-no-i18n>${esc(l.name || (tr('', 'Link') + ' ' + l.id))}</b>
       <span class="badge ${badge[0]}"><span class="dot"></span>${esc(tr('', badge[1]))}</span>
@@ -7034,16 +7765,16 @@ async function loadWatchdog() {
     // Telegram card
     if ($('wdBotToken')) $('wdBotToken').value = s.tg_bot_token_masked || '';
     if ($('wdChatId')) $('wdChatId').value = s.tg_chat_id || '';
-    rtRender($('wdRoutePick'), s.tunnels || [], { route: s.tg_route, tunnel_id: s.tg_tunnel_id, tunnel_port: s.tg_tunnel_port });
-    $('wdProbeRow').classList.toggle('hidden', rtValue($('wdRoutePick')).route !== 'tunnel');
-    if (s.tg_route === 'tunnel') {
-      const t = (s.tunnels || []).find(x => x.id === s.tg_tunnel_id);
-      $('wdTgRouteBadge').textContent = tr('', 'Tunnel') + (t ? ' · ' + t.name : '');
-      $('wdTgRouteBadge').className = 'badge info';
-    } else {
-      $('wdTgRouteBadge').textContent = tr('', 'Direct');
-      $('wdTgRouteBadge').className = 'badge';
-    }
+    $('wdTgForm').classList.toggle('hidden', !NV);
+    $('wdTgOpen').classList.toggle('hidden', NV);
+    rtRender($('wdRoutePick'), s.tunnels || [], { route: s.tg_route, tunnel_id: s.tg_tunnel_id, tunnel_port: s.tg_tunnel_port }, true);
+    $('wdProbeRow').classList.toggle('hidden', NV || rtValue($('wdRoutePick')).route !== 'tunnel');
+    const tgTun = s.tg_route === 'tunnel' && (s.tunnels || []).find(x => x.id === s.tg_tunnel_id);
+    $('wdTgRouteBadge').textContent = s.tg_route === 'tunnel' ? tr('', 'Tunnel') + (tgTun ? ' · ' + tgTun.name : '') : tr('', s.tg_route === 'direct' ? 'Direct' : 'Automatic');
+    $('wdTgRouteBadge').className = s.tg_route === 'tunnel' ? 'badge info' : 'badge';
+    $('wdTgSum').textContent = !s.tg_bot_token_masked ? tr('', 'No bot yet: set its token and pair your account in Settings.')
+      : s.tg_receivers ? docTpl('Alerts go to {0} chats through the bot {1}.', [s.tg_receivers, s.tg_bot ? '@' + s.tg_bot : s.tg_bot_token_masked.split(':')[0]])
+      : tr('', 'Alerts go to no one yet: pair an account or set an alert chat.');
 
     // Tunnel Auto-Restart Scheduler card
     const rBadge = $('wdRestartBadge');
@@ -7165,6 +7896,7 @@ $('wdToggleBtn').onclick = async () => {
   }
 };
 
+$('wdTgOpen').onclick = () => { goTab('settings'); const c = $('tgbCard'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
 $('wdShowTokenBtn').onclick = () => {
   const inp = $('wdBotToken');
   inp.type = inp.type === 'password' ? 'text' : 'password';
@@ -7209,10 +7941,10 @@ $('wdTestTgBtn').onclick = async () => {
   const btn = $('wdTestTgBtn');
   btn.disabled = true;
   btn.textContent = 'Testing…';
-  // the test uses the saved settings: save what the card shows first, or a
+  // a node's card: the test uses the saved settings, so save what it shows first, or a
   // route or port chosen but not saved yet would be ignored
-  if (!await wdSaveTelegram()) { btn.disabled = false; btn.textContent = 'Test Alert'; return; }
-  $('wdTgMsg').textContent = 'Sending test alert ' + (rtValue($('wdRoutePick')).route === 'tunnel' ? 'through the tunnel' : 'directly') + '…';
+  if (NV && !await wdSaveTelegram()) { btn.disabled = false; btn.textContent = 'Test Alert'; return; }
+  $('wdTgMsg').textContent = tr('', 'Sending a test alert…');
   try {
     const res = await api('/api/watchdog', { action: 'test' });
     toastOk('Telegram test OK', res.detail);
@@ -7976,7 +8708,7 @@ const fmtMbit = bps => {
   return (m >= 100 ? Math.round(m) : m.toFixed(m >= 10 ? 1 : 2)) + ' Mbit/s';
 };
 function limLinkName(k) {
-  if (k === 'main') return tr('', 'Main tunnel');
+  if (k === 'main') { const L = window._lastLocal || {}; return firstName(L.name, L.remote_pub); }
   const m = /^(peer|bagher|xray)-(\d+)$/.exec(k);
   if (!m) return k;
   return { peer: tr('', 'Peer'), bagher: 'Bagher', xray: 'Xray' }[m[1]] + ' ' + m[2];
@@ -8373,7 +9105,7 @@ function renderDocPorts() {
     g.ports.push(p);
   });
   const eng = e => DOC_ENGINE[e] || LS_ENGINE[e] || (e === "xray" ? "Xray" : e || "");
-  box.innerHTML = groups.map(g => '<div class="doc-pgroup"><div class="doc-pgroup-head"><span data-no-i18n>' + esc(g.kind === 'tunnel' && g.name === 'Tunnel' ? tr('', 'Main tunnel') : g.name) + '</span><small>' +
+  box.innerHTML = groups.map(g => '<div class="doc-pgroup"><div class="doc-pgroup-head"><span data-no-i18n>' + esc(g.kind === 'tunnel' && g.name === 'Tunnel' ? tr('', 'Tunnel') : g.name) + '</span><small>' +
     esc(tr('', g.kind === 'customer' ? 'Customer' : 'Tunnel')) + (g.engine ? ' · ' + esc(eng(g.engine)) : '') + '</small></div>' +
     g.ports.map(p => {
       const r = docPortResults[p.key];
@@ -8571,7 +9303,7 @@ if ($('docCopyBtn')) $('docCopyBtn').onclick = () => { if (doctorData) copyTextS
 (async () => {
   if (NV) { // a node's view: the central's own login, HTTPS, 2FA and terminal are not this page's
     try {
-      await api('/api/status'); showApp(); const ready = refresh(); loadSetupDefaults(); loadVersion(); alertsRefresh(); histRefresh(); advisorRefresh();
+      await api('/api/status'); showApp(); const ready = refresh(); loadSetupDefaults(); loadVersion(); alertsRefresh(); tgbRefresh(); histRefresh(); advisorRefresh();
       // opened from the central on a page (its customers, a tunnel's own pages) or on one tunnel's dialog
       const qs = new URLSearchParams(location.search), tb = qs.get('tab');
       if (['customers', 'tunnel', 'autopilot', 'benchmark'].includes(tb)) goTab(tb);
@@ -8584,7 +9316,7 @@ if ($('docCopyBtn')) $('docCopyBtn').onclick = () => { if (doctorData) copyTextS
     catch(e) { showApp(); toastErr(tr('', 'Failed'), e.message); }
     return;
   }
-  try { await api('/api/status'); showApp(); refresh(); loadSetupDefaults(); loadVersion(); termFlagRefresh(); tlsRefresh(); twofaRefresh(); idleRefresh(); termAllowRefresh(); alertsRefresh(); metricsRefresh(); histRefresh(); advisorRefresh(); migrateBannerLoad(); }
+  try { await api('/api/status'); showApp(); refresh(); loadSetupDefaults(); loadVersion(); termFlagRefresh(); tlsRefresh(); twofaRefresh(); idleRefresh(); termAllowRefresh(); alertsRefresh(); tgbRefresh(); metricsRefresh(); histRefresh(); advisorRefresh(); migrateBannerLoad(); }
   catch(e) { showLogin(); }
 })();
 // light pollers: skip when the tab is in the background (background tabs
@@ -9089,7 +9821,7 @@ function navBadge(tab, n, kind, titleKey) {
   });
 }
 function uiObserve(s) {
-  const peers = (s && s.peers) || [], L = (s && s.local) || {};
+  const peers = ((s && s.peers) || []).concat(hubLinks(s && s.hubs)), L = (s && s.local) || {};
   let bad = peers.filter(p => p.health_state ? p.health_state !== 'healthy' : !(p.gre_up && p.frp_up && p.ping_ok)).length;
   const anyDown = peers.some(p => !p.gre_up && !p.frp_up);
   if (!peers.length && L.gre && L.gre.exists && !L.frp_up) bad = 1;
@@ -9265,7 +9997,9 @@ function openEditPeer(peerId) {
     carrier = (st.carrier && (st.carrier.active || st.carrier.mode)) || 'direct';
     engine = st.engine || (st.frp_svc && st.frp_svc.includes('backhaul') ? (st.no_gre ? 'backhaul' : 'gre-backhaul') : 'frp');
     transport = st.transport || 'tcpmux';
-    ports = st.proxy_ports || [];
+    // as written: a Backhaul range stays one entry (its first port alone
+    // used to come back here, and saving cut the range to it)
+    ports = compactPorts(tunnelPortEntries(st));
     if (!ports.length && st.proxies) {
       ports = st.proxies.map(x => {
         const m = String(x).match(/\d+/);
@@ -9282,7 +10016,7 @@ function openEditPeer(peerId) {
       // a list from the panel, a string from older hashem.sh
       ports = String(p.raw_ports).split(/[\s,]+/).filter(Boolean);
     } else {
-      ports = p.ports ? [...p.ports] : [];
+      ports = compactPorts(p.ports);
     }
   }
 
@@ -9292,7 +10026,7 @@ function openEditPeer(peerId) {
     $('editPortsNew').placeholder = editPortsBackhaul() ? 'e.g. 8080, 10000-10050, 2083=8443' : 'e.g. 443, 1051-1060';
   }
 
-  $('editPortsTitle').textContent = 'Edit Tunnel \u2014 ' + (name || tr('', 'Main tunnel'));
+  $('editPortsTitle').textContent = 'Edit Tunnel \u2014 ' + firstName(name, p.remote_pub);
   $('editPortsSub').textContent   = tr('', 'Rename the tunnel or change its foreign IP and forwarded ports. To change how it travels, use Swap carrier.');
   
   if ($('editPeerName'))   $('editPeerName').value = name;
@@ -10761,7 +11495,8 @@ const clMs = v => (v == null || v < 0) ? '—' : Math.round(v) + ' ms';
 const clSt = (kind, text) => `<span class="ent-st ${kind}"><i></i>${esc(tr('', text))}</span>`;
 // A linked hub on another panel version: the cluster needs the same one everywhere.
 const clHubVerBadge = h => !h.version_differs ? ''
-  : `<span class="badge warn">${esc(tr('', h.version ? 'Different: update both servers' : 'Older version: update it too'))}</span>`;
+  : `<span class="badge warn">${esc(tr('', h.version ? 'Different: update both servers' : 'Older version: update it too'))}</span>`
+    + (h.up ? ` <button type="button" class="hashem-btn hashem-btn-ghost u-btn-xs" onclick="clRemoteUpdate(${jsArg('hub:' + h.id)})">${esc(tr('', 'Update It'))}</button>` : '');
 
 function renderClusterUI(d) {
   const links = d.links || [], pools = d.pools || [], hubs = d.hubs || [], joined = d.joined_hubs || [];
@@ -10855,7 +11590,7 @@ function clPoolCard(p, links) {
     const share = s.share ? Math.round(s.share * 100) + '%' : '—';
     const conns = (s.conns == null || s.conns < 0) ? '—' : String(s.conns) + (m.max_conn ? ' / ' + m.max_conn : '');
     return `<tr>
-      <td><span class="cl-sw cl-c${color(L)}"></span><b>${esc(s.name || ('link ' + L))}</b>${tags}<div class="u-hint-12">${esc(L === 0 ? tr('', 'main tunnel') : tr('', 'peer') + ' ' + L)}${m.port ? ' · ' + tr('', 'port') + ' ' + m.port : ''}</div></td>
+      <td><span class="cl-sw cl-c${color(L)}"></span><b>${esc(s.name || ('link ' + L))}</b>${tags}<div class="u-hint-12">${esc(linkIdLabel(L))}${m.port ? ' · ' + tr('', 'port') + ' ' + m.port : ''}</div></td>
       <td class="cl-wrap">${health}</td>
       <td class="num">${conns}</td>
       <td class="num">${clMs(s.latency_ms)}</td>
@@ -11087,7 +11822,7 @@ function clRenderLinks(links) {
     const ports = l.bound
       ? `<span class="badge info" title="${esc(l.addr)}">${esc(tr('', 'In a pool'))}</span> <span class="u-mono">${esc((l.listen_tcp || []).join(', ') || '—')}</span>`
       : `<span class="u-mono">${esc((l.ports || []).join(', ') || '—')}</span>`;
-    return `<tr><td><b>${esc(l.name)}</b><div class="u-hint-12">${esc(l.id === 0 ? tr('', 'main tunnel') : tr('', 'peer') + ' ' + l.id)} · ${esc(l.engine)}</div></td>
+    return `<tr><td><b>${esc(l.name)}</b><div class="u-hint-12">${esc(linkIdLabel(l.id))} · ${esc(l.engine)}</div></td>
       <td class="mono">${esc(l.remote || '—')}</td><td class="cl-wrap">${health}</td><td class="num">${clMs(l.latency_ms)}</td><td>${ports}</td></tr>`;
   }).join('') : `<tr><td colspan="5"><div class="ent-empty">${esc(tr('', 'No tunnels on this server yet. Pools are made of the tunnels to your foreign servers (Setup).'))}</div></td></tr>`;
 }
@@ -11259,35 +11994,40 @@ async function clRulesShow() {
 // panel sends the call out from that tunnel's foreign server.
 const RT_STATE = { healthy: ['ok', 'Healthy'], degraded: ['warn', 'Degraded'], down: ['err', 'Down'] };
 
-// rtRender draws the choices into box. cfg is the saved route
+// rtRender draws the choices into box; auto adds Automatic (Telegram: direct,
+// then this server's tunnels). cfg is the saved route
 // ({route, tunnel_id, tunnel_port}); a choice the user made but has not saved
 // is kept when the card is redrawn.
-function rtRender(box, tunnels, cfg) {
+function rtRender(box, tunnels, cfg, auto) {
   const name = box.id;
-  let sel = 'direct';
-  if (cfg.route === 'tunnel') sel = cfg.tunnel_id != null ? 't:' + cfg.tunnel_id : (cfg.tunnel_port ? 'p:' + cfg.tunnel_port : 'direct');
+  // auto: true for Telegram, 'cf' for Cloudflare (its direct choice is stored
+  // as direct_only: older versions saved "direct" when nothing was chosen)
+  const cf = auto === 'cf', direct = cf ? 'direct_only' : 'direct';
+  let sel = auto && cfg.route !== direct ? 'auto' : direct;
+  if (cfg.route === 'tunnel') sel = cfg.tunnel_id != null ? 't:' + cfg.tunnel_id : (cfg.tunnel_port ? 'p:' + cfg.tunnel_port : sel);
   if (box.dataset.touched === '1') { const cur = box.querySelector('input:checked'); if (cur) sel = cur.value; }
-  const rows = [{ v: 'direct', name: tr('', 'Direct'), sub: tr('', 'Straight out from this server'), state: '' }];
+  const rows = auto ? [{ v: 'auto', name: tr('', 'Automatic'), sub: tr('', cf ? 'Directly, and through a tunnel when Cloudflare is blocked here' : 'Directly, and through a tunnel when Telegram is blocked here'), state: '' }] : [];
+  rows.push({ v: direct, name: tr('', auto ? 'Direct only' : 'Direct'), sub: tr('', 'Straight out from this server'), state: '' });
   tunnels.forEach(t => rows.push({ v: 't:' + t.id, name: t.name, sub: t.remote || '', state: t.state }));
   if (cfg.route === 'tunnel' && cfg.tunnel_id == null && cfg.tunnel_port) rows.push({ v: 'p:' + cfg.tunnel_port, name: tr('', 'Port') + ' ' + cfg.tunnel_port, sub: tr('', 'A SOCKS5 port saved by an older version'), state: '' });
   if (sel.startsWith('t:') && !tunnels.some(t => 't:' + t.id === sel)) rows.push({ v: sel, name: tr('', 'Tunnel') + ' ' + sel.slice(2), sub: tr('', 'No longer on this server'), state: 'down' });
   box.innerHTML = rows.map(r => {
     const st = RT_STATE[r.state];
     return `<label class="rt-opt"><input type="radio" name="${esc(name)}" value="${esc(r.v)}"${r.v === sel ? ' checked' : ''}>`
-      + `<span class="rt-main"><span class="rt-name">${esc(r.name)}</span>${r.sub ? `<span class="rt-sub u-mono">${esc(r.sub)}</span>` : ''}</span>`
+      + `<span class="rt-main"><span class="rt-name">${esc(r.name)}</span>${r.sub ? `<span class="rt-sub${/[\u0600-\u06FF]/.test(r.sub) ? '' : ' u-mono'}">${esc(r.sub)}</span>` : ''}</span>`
       + (st ? `<span class="badge ${st[0]}">${esc(tr('', st[1]))}</span>` : '') + '</label>';
   }).join('') + (tunnels.length ? '' : `<div class="rt-empty">${esc(tr('', 'This server has no tunnels to choose from.'))}</div>`);
   box.querySelectorAll('input').forEach(i => i.addEventListener('change', () => { box.dataset.touched = '1'; }));
 }
 
-// rtValue is what the picker shows now: {route:'direct'} or
+// rtValue is what the picker shows now: {route:'direct'}, {route:'auto'} or
 // {route:'tunnel', tunnel_id} (or {route:'tunnel', tunnel_port} for a saved old port).
 function rtValue(box) {
   const c = box.querySelector('input:checked');
   const v = c ? c.value : 'direct';
   if (v.startsWith('t:')) return { route: 'tunnel', tunnel_id: Number(v.slice(2)) };
   if (v.startsWith('p:')) return { route: 'tunnel', tunnel_port: Number(v.slice(2)) };
-  return { route: 'direct' };
+  return { route: v };
 }
 
 // routeProbe makes a real connection to Telegram or Cloudflare out of the chosen
@@ -11327,8 +12067,9 @@ function dnswRole(dns) { return dns.role || (dns.enabled ? (dns.master ? 'contro
 
 // What each hub looks like in the picture.
 function dnswHubs(dns) {
-  const recs = dns.records || [], on = !!dns.enabled, role = dnswRole(dns), pct = {};
-  (dns.shares || []).forEach(s => { pct[s.ip] = s.percent; });
+  const recs = dns.records || [], on = !!dns.enabled, role = dnswRole(dns), pct = {}, act = {}, fo = dns.mode === 'failover';
+  (dns.shares || []).forEach(s => { pct[s.ip] = s.percent; if (s.actual != null) act[s.ip] = s.actual; });
+  const other = on && dns.writer && (dns.members || []).some(m => m.self && m.reach_err) && !dns.leader;
   return (dns.members || []).map(m => {
     const inRec = !!m.ip && recs.indexOf(m.ip) >= 0;
     let st, text;
@@ -11336,6 +12077,7 @@ function dnswHubs(dns) {
     else if (!m.up) { st = 'bad'; text = inRec ? 'Unreachable, being taken out' : 'Unreachable, taken out'; }
     else if (!m.healthy) { st = 'bad'; text = inRec ? 'Not working, being taken out' : 'Not working, taken out'; }
     else if (inRec) { st = 'ok'; text = 'Gets users'; }
+    else if (fo) { st = 'wait'; text = 'On standby'; }
     else { st = 'wait'; text = dns.leader && (dns.shares || []).length > 1 && (dns.want || []).indexOf(m.ip) >= 0 ? 'Waiting for its turn' : 'Being added'; }
     const notes = [];
     const ctl = (m.self && role === 'controller') || (!m.self && role === 'follower' && m.id === dns.managed_by);
@@ -11345,10 +12087,12 @@ function dnswHubs(dns) {
       else if (m.old) notes.push(['err', 'Needs a panel update']);
       else if (m.follow_err) notes.push(['err', m.follow_err, true]);
       else notes.push(['wait', 'Getting the settings…']);
-      if (m.reach_err) notes.push(['warn', 'Cannot reach Cloudflare: it could not take over']);
+      if (m.reach_err || m.no_reach) notes.push(['warn', 'Cannot reach Cloudflare: it could not take over']);
     }
-    if (on && m.self && dns.leader) notes.push(['dim', 'Writes the domain now']);
-    return { m, st, text, pct: on && st === 'ok' && pct[m.ip] != null ? pct[m.ip] : null, notes, missing: m.missing_ports || [] };
+    if (on && m.self && m.reach_err) notes.push(['warn', other ? 'Cannot reach Cloudflare now: another server writes the domain' : 'Cannot reach Cloudflare now']);
+    if (on && (m.id === dns.writer || (m.self && dns.leader))) notes.push(['dim', 'Writes the domain now']);
+    if (on && (dns.stuck || {})[m.id]) notes.push(['warn', 'Gets almost no traffic though the domain points to it: check that users can reach its ports']);
+    return { m, st, text, pct: on && !fo && m.up && m.healthy && pct[m.ip] != null ? pct[m.ip] : null, act: on && act[m.ip] != null ? act[m.ip] : null, notes, missing: m.missing_ports || [] };
   });
 }
 
@@ -11357,6 +12101,11 @@ function dnswHeadline(dns, hubs) {
   if (dns.error) return ['err', tr('', 'The domain could not be updated:') + ' ' + dns.error];
   if (role === 'off') return ['off', tr('', 'Off. Users reach each server by its own IP.')];
   if (!(dns.records || []).length) return ['wait', tr('', 'Starting: the domain is set in about 30 seconds.')];
+  if (dns.mode === 'failover') {
+    const bad = hubs.some(h => h.st === 'bad');
+    return [bad ? 'warn' : 'ok', tr('', bad ? 'A server is not working: users go to the next one that works.' : 'Working. All users go to the first server; the others are on standby.')];
+  }
+  if (dns.balancing) return ['ok', tr('', 'Working. New users are being sent more to the server that is below its share.')];
   const ok = hubs.filter(h => h.st === 'ok').length, bad = hubs.filter(h => h.st === 'bad').length;
   if (bad) return ['warn', tr('', 'A server is not working: its users go to the working ones.')];
   if (ok > 1) return ['ok', tr('', 'Working. Users are shared between') + ' ' + ok + ' ' + tr('', 'servers.')];
@@ -11374,6 +12123,7 @@ function dnswPicture(dns) {
       ${h.m.ip ? `<div class="dnsw-hub-ip u-mono">${esc(h.m.ip)}</div>` : ''}
       <div class="dnsw-hub-state"><span class="dnsw-dot"></span>${esc(tr('', h.text))}</div>
       ${h.pct != null ? `<div class="dnsw-share" role="img" aria-label="${h.pct}%"><span style="width:${Math.max(2, h.pct)}%"></span></div><div class="dnsw-pct"><b>${h.pct}%</b> ${esc(tr('', 'of users'))}</div>` : ''}
+      ${h.act != null ? `<div class="dnsw-pct" title="${esc(tr('', 'The share of the traffic this server really carried in the last minutes'))}">${esc(tr('', 'Carries now'))} <b>${h.act}%</b></div>` : ''}
       ${notes}</div>`;
   };
   return `<div class="dnsw-head is-${cls}" role="status"><span class="dnsw-dot"></span><b>${esc(head)}</b></div>
@@ -11384,6 +12134,7 @@ function dnswPicture(dns) {
       <div class="dnsw-arrow">${DNSW_ICON.arrow}</div>
       <div class="dnsw-hubs">${hubs.map(card).join('') || `<div class="ent-help u-m-0">${esc(tr('', 'No Iran server yet.'))}</div>`}</div>
     </div>
+    ${on && (dns.extra || []).length ? `<div class="cl-alert">${esc(tr('', 'The domain also has addresses that are no server of this cluster. Users go there too, so the shares cannot be right. Remove them in Cloudflare if they are not yours:'))} <span class="u-mono" dir="ltr">${dns.extra.map(esc).join(', ')}</span></div>` : ''}
     ${on && dns.last_run ? `<div class="ent-help u-m-0">${esc(tr('', 'Last check') + ': ' + dns.last_run)}</div>` : ''}`;
 }
 
@@ -11421,7 +12172,7 @@ function dnswRoute(p, dns) {
     <div class="rt-pick" id="${p}Route" role="radiogroup" aria-labelledby="${p}RouteL"></div>
     <div class="u-flex-center-wrap8"><button type="button" class="hashem-btn hashem-btn-secondary u-btn-xs" data-act="probe">${esc(tr('', 'Check connection'))}</button>
       <span class="ent-help u-m-0" data-probe aria-live="polite"></span></div>
-    <div class="ent-help u-m-0">${esc(tr('', 'Keep Direct unless this server cannot reach Cloudflare. With a tunnel, the call goes out from that tunnel’s foreign server.'))}</div></div>`;
+    <div class="ent-help u-m-0">${esc(tr('', 'Automatic is right for almost everyone. With a tunnel, the call goes out from that tunnel’s foreign server.'))}</div></div>`;
 }
 
 function dnswShares(p, dns) {
@@ -11429,12 +12180,23 @@ function dnswShares(p, dns) {
   // the sliders start in the middle for equal shares (weights are relative)
   const top = Math.max(1, ...ms.map(m => m.weight || 1));
   const pos = m => Math.min(100, Math.max(1, Math.round(50 * (m.weight || 1) / top)));
+  const fo = dns.mode === 'failover', byId = {};
+  ms.forEach(m => { byId[m.id] = m; });
+  const order = (dns.order || []).filter(id => byId[id]);
   return `<div class="dnsw-panel hidden" data-panel="shares">
+    <div class="fg"><label for="${p}Mode">${esc(tr('', 'How users are shared'))}</label><select class="hashem-input" id="${p}Mode" data-f="mode">
+      <option value="balance"${fo ? '' : ' selected'}>${esc(tr('', 'Balance: every server gets its share'))}</option>
+      <option value="failover"${fo ? ' selected' : ''}>${esc(tr('', 'Failover: all on the first server, the next takes over'))}</option></select></div>
+    <div data-mode="failover" class="${fo ? '' : 'hidden'}"><div class="dnsw-order" data-order>${order.map(id => `<div class="dnsw-ord" data-id="${esc(id)}"><span class="dnsw-ord-n"></span>${bdi(clHubLbl(byId[id].name, byId[id].ip) || id)}
+      <button type="button" class="hashem-btn hashem-btn-ghost u-btn-xs" data-act="up" aria-label="${esc(tr('', 'Move up'))}">↑</button></div>`).join('')}</div>
+      <div class="ent-help u-m-0">${esc(tr('', 'Users move to the next server that works, and back to an earlier one when it has worked for a minute. Phones follow after the TTL.'))}</div>
+      <div class="u-flex u-gap-8 u-wrap"><button type="button" class="hashem-btn hashem-btn-primary" data-act="save-order">${esc(tr('', 'Save'))}</button></div></div>
+    <div data-mode="balance" class="${fo ? 'hidden' : ''}">
     <div class="dnsw-sliders">${ms.map(m => `<div class="dnsw-sl"><label for="${p}W${esc(m.id)}">${bdi(clHubLbl(m.name, m.ip) || m.id)}</label>
       <input type="range" min="1" max="100" id="${p}W${esc(m.id)}" data-w="${esc(m.id)}" value="${pos(m)}"><b data-pct="${esc(m.id)}"></b></div>`).join('')}</div>
-    <div class="ent-help u-m-0">${esc(tr('', 'Shares are approximate: a DNS name cannot split users exactly. With different shares the domain points to one server at a time, in turns of about the TTL.'))}</div>
+    <div class="ent-help u-m-0">${esc(tr('', 'The panel measures the traffic each server really carries and points the domain more to the one below its share until they match. Users already connected stay where they are, so after a change it takes a few hours.'))}</div>
     <div class="u-flex u-gap-8 u-wrap"><button type="button" class="hashem-btn hashem-btn-primary" data-act="save-shares">${esc(tr('', 'Save shares'))}</button>
-      <button type="button" class="hashem-btn hashem-btn-ghost" data-act="equal">${esc(tr('', 'Make them equal'))}</button></div></div>`;
+      <button type="button" class="hashem-btn hashem-btn-ghost" data-act="equal">${esc(tr('', 'Make them equal'))}</button></div></div></div>`;
 }
 
 function dnswBody(p, dns) {
@@ -11450,7 +12212,7 @@ function dnswBody(p, dns) {
     return (role === 'solo' ? `<div class="cl-alert">${esc(tr('', 'On only on this server (set up by an older version): the other servers do not get its settings.'))}</div>` : '')
       + `<div class="dnsw-actions">
         ${role === 'solo' ? `<button type="button" class="hashem-btn hashem-btn-primary" data-act="claim">${esc(tr('', 'Control all servers from here'))}</button>` : ''}
-        ${n > 1 ? `<button type="button" class="hashem-btn hashem-btn-secondary" data-act="toggle" data-to="shares">${esc(tr('', 'Change shares'))}</button>` : ''}
+        ${n > 1 ? `<button type="button" class="hashem-btn hashem-btn-secondary" data-act="toggle" data-to="shares">${esc(tr('', 'Balance or failover'))}</button>` : ''}
         <button type="button" class="hashem-btn hashem-btn-secondary" data-act="toggle" data-to="settings">${esc(tr('', 'Settings'))}</button>
         <button type="button" class="hashem-btn hashem-btn-ghost" data-act="off">${esc(tr('', 'Turn off'))}</button></div>
       ${n > 1 ? dnswShares(p, dns) : ''}
@@ -11469,13 +12231,13 @@ function dnsWRender(root, dns) {
   if (!root) return;
   root._dns = dns;
   const p = root.id + '-';
-  const sig = dnswRole(dns) + '|' + (dns.members || []).map(m => m.id).join(',');
+  const sig = dnswRole(dns) + '|' + (dns.mode || '') + '|' + (dns.order || []).join(',') + '|' + (dns.members || []).map(m => m.id).join(',');
   if (root.dataset.sig !== sig) {
     root.dataset.sig = sig;
     root.innerHTML = `<div class="dnsw-live" data-live></div><div class="dnsw-body" data-body>${dnswBody(p, dns)}</div>`;
     if (!root._wired) { root._wired = true; dnswWire(root); }
     const rp = root.querySelector('.rt-pick');
-    if (rp) rtRender(rp, dns.tunnels || [], { route: dns.route, tunnel_id: dns.tunnel_id, tunnel_port: dns.tunnel_port });
+    if (rp) rtRender(rp, dns.tunnels || [], { route: dns.route, tunnel_id: dns.tunnel_id, tunnel_port: dns.tunnel_port }, 'cf');
     dnswPct(root);
   }
   root.querySelector('[data-live]').innerHTML = dnswPicture(dns);
@@ -11541,6 +12303,7 @@ function dnswWire(root) {
     if (e.target.matches('input[data-w]')) dnswPct(root);
   });
   root.addEventListener('change', e => {
+    if (e.target.matches('[data-f="mode"]')) root.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('hidden', x.dataset.mode !== e.target.value));
     if (e.target.matches('[data-f="provider"]')) {
       const hook = e.target.value === 'webhook';
       root.querySelectorAll('[data-cf]').forEach(x => x.classList.toggle('hidden', hook));
@@ -11567,10 +12330,22 @@ function dnswWire(root) {
         dnswPct(root);
         return;
       }
+      if (act === 'up') {
+        const row = b.closest('.dnsw-ord');
+        if (row.previousElementSibling) row.parentNode.insertBefore(row, row.previousElementSibling);
+        b.focus();
+        return;
+      }
+      if (act === 'save-order') {
+        await dnswSend(root, b, { mode: 'failover', order: [...root.querySelectorAll('.dnsw-ord')].map(x => x.dataset.id) }, 'Saving…');
+        toastOk(tr('', 'Failover is on'), tr('', 'The other servers get the settings in a few seconds.'));
+        dnswReload();
+        return;
+      }
       if (act === 'save-shares') {
         const hw = {};
         root.querySelectorAll('input[data-w]').forEach(i => { hw[i.dataset.w] = Math.min(100, Math.max(1, Math.round(Number(i.value)) || 1)); });
-        await dnswSend(root, b, { hub_weights: hw }, 'Saving…');
+        await dnswSend(root, b, { mode: 'balance', hub_weights: hw }, 'Saving…');
         toastOk(tr('', 'Shares saved'), tr('', 'The other servers get them in a few seconds.'));
         dnswReload();
         return;
@@ -11665,6 +12440,7 @@ async function clLeaveHub(id, name) {
   if (!await entConfirm(tr('', 'Leave Hub'), tr('', 'Stop serving') + ' ' + name + '? ' + tr('', 'Its client, config and GRE interface are removed from this server.'), tr('', 'Leave'))) return;
   try { await api('/api/cluster/leave-hub', { id }); toastOk(tr('', 'Left the hub')); }
   catch (e) { toastErr(tr('', 'Cannot leave the hub'), e.message || String(e)); }
+  refresh();
   loadClusterStatus();
 }
 
@@ -12204,7 +12980,7 @@ function clInsForm(key, d) {
     const l = (d.links || []).find(x => String(x.id) === a);
     const pools = (d.pools || []).filter(p => (p.members || []).some(m => m.link === l.id));
     const others = (d.pools || []).filter(p => !(p.members || []).some(m => m.link === l.id));
-    return clInsHead(l.name, (l.id === 0 ? tr('', 'main tunnel') : tr('', 'peer') + ' ' + l.id) + ' · ' + l.engine) + `
+    return clInsHead(l.name, linkIdLabel(l.id) + ' · ' + l.engine) + `
       <div class="cl-ins-sec">
         <span class="ent-label">${esc(tr('', 'Pools'))}</span>
         ${pools.map(p => { const s = (p.member_status || []).find(x => x.link === l.id) || {};
@@ -12213,7 +12989,8 @@ function clInsForm(key, d) {
         ${others.length ? `<select class="hashem-input" aria-label="${esc(tr('', 'Add to a pool'))}" onchange="clInsAddToPool(${l.id},this.value)">
           <option value="">${esc(tr('', 'Add to a pool…'))}</option>${others.map(p => `<option value="${esc(clPoolKey(p))}">${p.port} ${esc(CL_PROTO[p.proto] || p.proto)}${p.name ? ' · ' + esc(p.name) : ''}</option>`).join('')}</select>` : ''}
         <div class="ent-help u-m-0">${esc(tr('', 'The tunnel itself (ports, transport, token) is edited in the Tunnel tab.'))}</div>
-        <div><button type="button" class="hashem-btn hashem-btn-secondary" onclick="goTab('tunnel')">${esc(tr('', 'Open Tunnel Tab'))}</button></div>
+        <div class="u-flex u-gap-8 u-wrap"><button type="button" class="hashem-btn hashem-btn-secondary" onclick="goTab('tunnel')">${esc(tr('', 'Open Tunnel Tab'))}</button>
+          <button type="button" class="hashem-btn hashem-btn-ghost" onclick="clRemoteUpdate(${jsArg('tunnel:' + l.id)})">${esc(tr('', 'Update This Foreign Server'))}</button></div>
       </div>`;
   }
   if (k === 'hub') {
@@ -13956,7 +14733,7 @@ const ntDefTransport = e => e === 'frp' ? 'tcp' : 'tcpmux';
 const NT_PORTS = [443, 2083, 8443, 2053, 80];
 let _ntf = { engine: 'frp', transport: 'tcp', checked: false };
 function ntDirty() {
-  _ntf.checked = false;
+  _ntf.checked = false; _ntf.stale = [];
   const y = $('custModalYes'); if (y) y.textContent = tr('', 'Check');
   const p = $('ntPlan'); if (p) p.innerHTML = '';
 }
@@ -13998,6 +14775,7 @@ function ntPlanHTML(q, d) {
     ${probs.length ? `<ul class="nt-probs">${probs.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
     ${row(tr('', 'Iran server'), ntName(q.server) + ' · ' + (d.server_role === 'iran' ? tr('', 'its first tunnel') : tr('', 'one more tunnel')))}
     ${row(tr('', 'Foreign server'), ntName(q.client) + ' · ' + (d.client_mode === 'join-hub' ? tr('', 'joins as one more Iran hub (Cluster, Pro)') : tr('', 'its first tunnel')))}
+    ${(d.stale || []).length ? row(tr('', 'Removed first'), ntName(q.client) + ' · ' + tr('', 'its old end of a tunnel to this Iran server, whose end there was removed')) : ''}
     ${row(tr('', 'Control port'), String(d.frp_port || '—'))}${d.local_gre ? row('GRE', d.local_gre + ' ↔ ' + d.peer_gre) : ''}</div>`;
 }
 function openNodeTunnel(pick) {
@@ -14030,10 +14808,14 @@ function openNodeTunnel(pick) {
     if (!_ntf.checked) {
       const d = await api('/api/nodes', Object.assign({ action: 'tunnel-plan' }, q));
       $('ntPlan').innerHTML = ntPlanHTML(q, d);
-      if (!(d.problems || []).length) { _ntf.checked = true; $('custModalYes').textContent = tr('', 'Make the tunnel'); }
+      if (!(d.problems || []).length) {
+        _ntf.checked = true;
+        _ntf.stale = (d.stale || []).map(u => u.hub);
+        $('custModalYes').textContent = _ntf.stale.length ? tr('', 'Remove the old end and make the tunnel') : tr('', 'Make the tunnel');
+      }
       return false;
     }
-    await api('/api/nodes', Object.assign({ action: 'tunnel-create' }, q));
+    await api('/api/nodes', Object.assign({ action: 'tunnel-create', remove_stale: _ntf.stale || [] }, q));
     toastOk(tr('', 'Making the tunnel'), ntName(q.server) + ' → ' + ntName(q.client));
     loadNodes();
   });
@@ -14349,7 +15131,7 @@ function openNodeHere(id, tab, act) { _nodeViewTab = tab || ''; _nodeViewDo = ac
     // what this page cannot do for a node: the central's login, access,
     // HTTPS, 2FA, terminal and node list, and this browser's own settings
     ['nodesNav', 'termNav', 'logoutBtn', 'logoutBtnM', 'langToggleBtn', 'langToggleBtnM', 'themeBtn', 'themeBtnM',
-      'metricsCard', 'accessCard', 'idleCard', 'twofaCard', 'appearanceCard', 'nodePick'].forEach(id => { const el = $(id); if (el) el.classList.add('nv-off'); });
+      'metricsCard', 'accessCard', 'idleCard', 'twofaCard', 'appearanceCard', 'nodePick', 'tgbCard'].forEach(id => { const el = $(id); if (el) el.classList.add('nv-off'); });
     ['curPass', 'termFlagDot', 'tlsDot'].forEach(id => { const el = $(id); const c = el && el.closest('.tunnel-card'); if (c) c.classList.add('nv-off'); });
     const note = $('settingsNodeNote');
     if (note) note.hidden = false;

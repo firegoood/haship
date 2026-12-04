@@ -33,7 +33,7 @@ The panel binary comes from the active [update channel](#updates-downgrade-and-c
 The panel is one page with these tabs:
 
 - **Dashboard** — a banner with one big word (Healthy / Degraded / Down) and one line per tunnel; KPIs; the Fleet Health card with hub latency, the topology graph and per-server cards.
-- **Tunnel** — every tunnel on this server: the main tunnel, the foreign-server peer cards and the Bagher card (start, stop, copy bundle, quick edit, remove); per-tunnel PASS/FAIL checks, the dial-route card, and the GRE carrier (Direct GRE or WSS, its port and SNI).
+- **Tunnel** — every tunnel on this server, one card each: the foreign servers of an Iran hub, the Iran hubs a foreign server serves, and the Bagher card (start, stop, copy bundle, quick edit, remove); per-tunnel PASS/FAIL checks, the dial-route card, and the GRE carrier (Direct GRE or WSS, its port and SNI).
 - **Performance** [PRO] — the settings of the engine this server runs: for FRP, Auto Pool, encryption, compression, TCP multiplexing, PROXY protocol (real client IP for Xray), a bandwidth limit per port and a health check; for Backhaul, the connection pool. Plus the kernel network stack (Optimize Network / Restore).
 - **Diagnostics** [PRO] — latency, jitter, MTU and speed tests; the same engine as `hashem doctor`.
 - **Setup** — create any tunnel: GRE + FRP, Backhaul (with or without GRE) or Bagher; bundles and peers.
@@ -56,13 +56,13 @@ The same rule is used by the Dashboard banner, the fleet cards and the topology 
 
 *Linked* is detected with `ss -Htn state established` on the control port (also `port+2` for the wss front and `port-2`).
 
-The dashboard's overall status uses the same function. The main tunnel counts as one more spoke of the hub (synthetic id `0`, named `Tunnel · <ip>`).
+The dashboard's overall status uses the same function. Every tunnel counts the same. The one made in Setup has no peer record: its id is `0`, and it is named `Tunnel · <ip>` until you name it. Removing it leaves the others as they are.
 
 **Latency** per link is taken in this order: (1) ICMP ping of the GRE inner address → kind `icmp`; (2) if ICMP fails, the kernel TCP RTT of the live session on the control port (from `ss -tin`) → kind `tcp`; (3) otherwise `—`. The hub summary (`/api/fleet` → `latency`) gives avg, min, max over links that have a value, the count, and how many are `icmp` vs `tcp`. History, sparkline, average, loss and uptime use the same value.
 
 ## Automation
 
-- **Watchdog** — a systemd timer (`hashem-watchdog.timer`) runs `hashem watchdog tick` every minute. Control it with `hashem watchdog on|off|status|test|tick`. Telegram alerts are configured in the watchdog settings; `hashem tgsend "msg"` sends a manual message. `auto_restart` defaults to **off** (alert only).
+- **Watchdog** — a systemd timer (`hashem-watchdog.timer`) runs `hashem watchdog tick` every minute. Control it with `hashem watchdog on|off|status|test|tick`. Its alerts go out through the panel's Telegram bot ([guide](TELEGRAM_BOT.md)); `hashem tgsend "msg"` sends a manual message. `auto_restart` defaults to **off** (alert only).
 - **Dial route** — on foreign servers, `hashem dial [status|auto|gre|public]` chooses whether `frpc` / `backhaul-client` dials the hub over the GRE inner IP or the hub public IP. `auto` uses GRE if it answers (ping or TCP to the control port), otherwise public. The watchdog switches to public automatically when GRE is dead and the client is not connected, and back to GRE once GRE has carried the control port for 5 checks in a row (5 minutes). If the client cannot connect over GRE after that move, it goes back to the public IP and waits 30 minutes before trying again. The foreign side of Setup asks for the route when the bundle uses GRE. Foreign servers show a "Route to the Iran hub" card.
 - **Carrier failover** — `hashem carrier` manages and cycles carriers. Switching is manual; the advisor only suggests.
 - **Backups** — `hashem backup now|restore|schedule|status` (encrypted archives in `/var/backups/hashem`).
@@ -123,6 +123,16 @@ hashem uninstall      # full wipe (see "Uninstall and your data")
 ```
 
 `hashem help` prints the full list, including the non-interactive `setup-*` and `*-peer` commands.
+
+## Remove every tunnel, keep the panel (Danger Zone)
+
+**Settings → Danger Zone → Remove Every Tunnel** removes every tunnel of this server at once and cannot be undone:
+
+- **Removed:** the FRP, Backhaul and GRE tunnels (the first one and every foreign server added after it), the extra Iran hubs a foreign server serves (`join-hub`), the Xray tunnel's links, Bagher and the Spoof tunnel, with their services, interfaces, firewall rules and configs. Every user who connects through this server is cut off.
+- **Kept:** the panel, its login and settings, the license, the Watchdog's backups, the customers' records and the cluster's links to other hubs. Customers' tunnels stop working, since the tunnels under them are gone.
+- **Not changed:** the other servers. Remove the tunnel on each foreign server too, or it keeps trying to connect.
+- It asks for the panel password and the phrase `DELETE ALL TUNNELS`, and makes a Watchdog backup first (if the backup fails, nothing is removed; untick the box to go on without one). A central, a node's channel and the Telegram bot cannot run it.
+- The page lists each part and whether it went. On the server, `hashem remove-tunnel --force` removes the FRP, Backhaul and GRE tunnels the same way.
 
 ## Uninstall and your data
 

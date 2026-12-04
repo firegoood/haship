@@ -88,7 +88,7 @@ var (
 	cfg panelConfig
 	// panelVersion is set at release build time:
 	// go build -ldflags "-X main.panelVersion=v3.0.1"
-	panelVersion = "v3.2.3"
+	panelVersion = "v3.2.11"
 	// panelMux is shared between the HTTP listener and the HTTPS listener.
 	panelMux *http.ServeMux
 )
@@ -532,7 +532,7 @@ func main() {
 			fmt.Println(panelVersion)
 			return
 		case "--help", "-h", "help":
-			fmt.Println("Usage: " + binName() + " [password <new-password> | info | version | tls [status|issue|renew|remove|ip|custom] | settings [show|2fa off|terminal on|off|idle N] | doctor [check|fix] | tls-proxy | pathtest | autopilot [status|on|off] | cluster [status|pool|member|join-code|add-hub|events|rules|reset] | license [status|activate|deactivate] | node [status|join CODE|-|leave|move]]")
+			fmt.Println("Usage: " + binName() + " [password <new-password> | info | version | tls [status|issue|renew|remove|ip|custom] | settings [show|2fa off|terminal on|off|idle N] | doctor [check|fix] | tls-proxy | pathtest | autopilot [status|on|off] | cluster [status|pool|member|join-code|add-hub|events|rules|reset] | license [status|activate|deactivate] | node [status|join CODE|-|leave|move] | g6fwd [status|check|import BUNDLE|start ID|stop ID]]")
 			return
 		case "tls-proxy":
 			os.Exit(tlsProxyCmd(os.Args[2:]))
@@ -560,6 +560,8 @@ func main() {
 			os.Exit(cliDoctor(os.Args[2:]))
 		case "node":
 			os.Exit(cliNode(os.Args[2:]))
+		case "g6fwd":
+			os.Exit(cliG6(os.Args[2:]))
 		}
 	}
 	if v := os.Getenv("GRE_PANEL_DIR"); v != "" {
@@ -658,6 +660,8 @@ func main() {
 	mux.HandleFunc("POST "+base+"/api/session-settings", requireAuth(requireCSRF(handleSessionSettingsPost)))
 	mux.HandleFunc("GET "+base+"/api/alerts", requireAuth(handleAlertsGet))
 	mux.HandleFunc("POST "+base+"/api/alerts", requireAuth(requireCSRF(handleAlertsPost)))
+	mux.HandleFunc("GET "+base+"/api/telegram-bot", requireAuth(handleTGBotGet))
+	mux.HandleFunc("POST "+base+"/api/telegram-bot", requireAuth(requireCSRF(handleTGBotPost)))
 	mux.HandleFunc("GET "+base+"/api/history", requireAuth(handleHistoryGet))
 	mux.HandleFunc("GET "+base+"/api/traffic/usage", requireAuth(handleUsageGet))
 	mux.HandleFunc("GET "+base+"/metrics", handleMetrics)
@@ -682,6 +686,9 @@ func main() {
 	mux.HandleFunc("POST "+base+"/api/update/channel", requireAuth(requireCSRF(handleUpdateChannelPost)))
 	mux.HandleFunc("GET "+base+"/api/releases", requireAuth(handleReleases))
 	mux.HandleFunc("GET "+base+"/api/update/peer", requireAuth(handleUpdatePeer))
+	mux.HandleFunc("POST "+base+"/api/danger/reset-tunnels", requireAuth(requireCSRF(handleDangerResetTunnels))) // never relayed (danger.go)
+	mux.HandleFunc("GET "+base+"/api/update/remote", requireAuth(handleRemoteUpdateGet))
+	mux.HandleFunc("POST "+base+"/api/update/remote", requireAuth(requireCSRF(handleRemoteUpdatePost)))
 	mux.HandleFunc("POST "+base+"/api/setup", requireAuth(requireCSRF(handleSetupPost)))
 	mux.HandleFunc("GET "+base+"/api/peers", requireAuth(handlePeersGet))
 	mux.HandleFunc("POST "+base+"/api/peers", requireAuth(requireCSRF(handlePeersPost)))
@@ -705,6 +712,8 @@ func main() {
 	mux.HandleFunc("POST "+base+"/api/carrier", requireAuth(requireCSRF(handleCarrierPost)))
 	mux.HandleFunc("GET "+base+"/api/tunnel/swap", requireAuth(handleSwapGet))
 	mux.HandleFunc("POST "+base+"/api/tunnel/swap", requireAuth(requireCSRF(handleSwapPost)))
+	mux.HandleFunc("GET "+base+"/api/g6fwd", requireAuth(handleG6Get))
+	mux.HandleFunc("POST "+base+"/api/g6fwd", requireAuth(requireCSRF(handleG6Post)))
 	mux.HandleFunc("GET "+base+"/api/spoof", requireAuth(handleSpoofGet))
 	mux.HandleFunc("POST "+base+"/api/spoof", requireAuth(requireCSRF(handleSpoofPost)))
 	mux.HandleFunc("GET "+base+"/api/spoof/tester", requireAuth(handleSpoofTester))
@@ -756,6 +765,7 @@ func main() {
 
 	// Peer-to-peer synchronization & commands
 	mountPeerRoutes(mux, base)
+	mountG6PeerRoutes(mux)
 	mux.HandleFunc("GET "+base+"/api/peer/rescue-offer", requireRescuePeerAuth(handlePeerRescueOffer))
 	mux.HandleFunc("POST "+base+"/api/peer/rescue-ack", requireRescuePeerAuth(handlePeerRescueAck))
 	mux.HandleFunc("GET "+base+"/api/rescue", requireAuth(handleRescueGet))
@@ -826,6 +836,7 @@ func main() {
 	go startTrafficRecorder()
 	go startFleetSampler()
 	go startRescueMonitor()
+	startG6Monitor()
 	go startClusterMonitor()
 	go startMeshLoop()
 	go startDNSLoop() // cluster_dns_ctl.go: also on a hub with no linked hub
@@ -856,6 +867,8 @@ func main() {
 	// after the busy-port switch: the sold relays' plugin calls go to cfg.Port
 	go startCustomersLoop()
 	go startRouteBridges() // Telegram / Cloudflare routes that go out through a chosen tunnel
+	tgMigrateOneBot()      // tgroute.go: one bot for the menu and every alert
+	go startTelegramBot()  // tgbot.go: the panel from a Telegram chat (Pro)
 	srv := &http.Server{
 		Handler:           panelChain(mux),
 		ReadHeaderTimeout: 10 * time.Second,

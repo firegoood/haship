@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,28 +31,43 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	lv := localView{tunnelStatus: snap.Local, LatencyMs: -1}
 	if m := snap.Main; m != nil {
 		lv.HealthState, lv.ICMPFiltered, lv.LatencyMs, lv.LatencyKind, lv.Reasons = m.HealthState, m.ICMPFiltered, m.LatencyMs, m.LatencyKind, m.Reasons
-		lv.Rx, lv.Tx = m.Rx, m.Tx
-	} else if st := snap.Local; st.Gre.Exists || st.FrpUp {
+	} else if snap.Local.Gre.Exists || snap.Local.FrpUp {
 		// a foreign server has no hub link: its health comes from its own
-		// session, as on the dashboard. A live session is not pinged
-		// (snapshot.go), so ping_ok alone would call a working tunnel weak.
-		h := ComputeHealth(LinkSignals{
-			ServiceActive: st.FrpUp, GreIfUp: st.Gre.Exists, Session: snap.LocalSession, TCPRTTms: snap.LocalRTT,
-			ICMPOK: st.PingOK, ICMPms: parsePingMs(st.PingMs), ICMPFresh: st.PingOK || snap.LocalSession,
-		})
+		// session, as on the dashboard
+		h := spokeHealth(snap)
 		lv.HealthState, lv.ICMPFiltered, lv.LatencyMs, lv.LatencyKind, lv.Reasons = h.State, h.ICMPFiltered, h.LatencyMs, h.LatencyKind, h.Reasons
 	}
 	lv.CarrierID = mainCarrierID(snap.Local)
 	lv.Name = linkLabel("main")
-	if lv.Rx == nil {
-		lv.Rx, lv.Tx = snap.LocalRx, snap.LocalTx
-	}
-	resp := map[string]any{"local": lv, "peers": peers, "peer_count": len(peers), "peer_max": maxPeers(), "snapshot_age_ms": snap.AgeMs(),
+	lv.Rx, lv.Tx = mainCounters(snap)
+	resp := map[string]any{"local": lv, "peers": peers, "hubs": snap.Hubs, "peer_count": len(peers), "peer_max": maxPeers(), "snapshot_age_ms": snap.AgeMs(),
 		"counters_at": countersAtMs(snap), "server": statusServer(snap)}
 	if c, err := r.Cookie("gre_session"); err == nil && c.Value != "" {
 		resp["csrf_token"] = GenerateCSRFToken(c.Value)
 	}
 	writeJSON(w, resp)
+}
+
+// mainCounters is the base tunnel's byte counters: the hub's main link, or on
+// a foreign server its own tunnel. /api/status and /api/dashboard both send
+// them, so the Dashboard's speed for it moves with the others (every 5 s)
+// instead of waiting for the 15 s status poll.
+func mainCounters(snap *HubSnapshot) (rx, tx *uint64) {
+	if m := snap.Main; m != nil && m.Rx != nil {
+		return m.Rx, m.Tx
+	}
+	return snap.LocalRx, snap.LocalTx
+}
+
+// bagherCounters is the Bagher links' byte counters by carrier tag.
+func bagherCounters(snap *HubSnapshot) map[string][2]uint64 {
+	out := map[string][2]uint64{}
+	for tag, c := range snap.CarrierTags {
+		if strings.HasPrefix(tag, "bagher-") {
+			out[tag] = c
+		}
+	}
+	return out
 }
 
 // statusServer names this machine for the topbar: its host name and public IP
@@ -188,6 +202,9 @@ func handleAction(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, r, "E-ACTION-03", err.Error())
 			return
 		}
+		if body.Action == "remove-tunnel" {
+			snapshotRebuild() // the page must not show it a while longer
+		}
 		writeJSON(w, map[string]string{"status": "ok", "output": out})
 	case "optimize", "restore", "tune-status":
 		// network tuning via the installer (single source of truth).
@@ -245,6 +262,10 @@ func runAction(action string, peerID int) (string, error) {
 				out, err := exec.Command("systemctl", "restart", svc).CombinedOutput()
 				return string(out), err
 			}
+			if relays, _ := otherTunnelUnits(); len(relays) > 0 { // no first tunnel: every tunnel there is
+				out, err := exec.Command("systemctl", append([]string{"restart"}, relays...)...).CombinedOutput()
+				return string(out), err
+			}
 		}
 		svc := peerFrpsSvc(peerID)
 		out, err := exec.Command("systemctl", "restart", svc).CombinedOutput()
@@ -254,6 +275,12 @@ func runAction(action string, peerID int) (string, error) {
 		return string(out), err
 	case "restart-gre":
 		svc := peerGreSvc(peerID)
+		if peerID <= 0 && !unitFileExists("gre-tunnel") {
+			if _, gres := otherTunnelUnits(); len(gres) > 0 {
+				out, err := exec.Command("systemctl", append([]string{"restart"}, gres...)...).CombinedOutput()
+				return string(out), err
+			}
+		}
 		out, err := exec.Command("systemctl", "restart", svc).CombinedOutput()
 		return string(out), err
 	case "ping":
@@ -264,51 +291,107 @@ func runAction(action string, peerID int) (string, error) {
 		out, err := exec.Command("ping", "-c", "3", "-W", "2", target).CombinedOutput()
 		return string(out), err
 	case "remove-tunnel":
-		if peerID > 0 {
-			return removePeerViaInstaller(peerID)
+		base := peerID == 0
+		if p := findPeer(peerID); p != nil && isBasePeer(*p) {
+			base = true
 		}
-		// The first tunnel next to other tunnels: remove it alone. The full
-		// removal stops every frps*, backhaul* and gre-t* and drops peers.json.
-		if peers := loadPeers(); len(peers) > 0 {
-			if p := basePeer(peers); p != nil {
-				out, err := removePeerViaInstaller(p.ID)
-				if err == nil {
-					firstTunnelForget()
-				}
-				return out, err
-			}
-			out, err := removeViaInstaller("--base")
-			invalidatePeerIfsCache()
-			if err == nil {
-				firstTunnelForget()
-			}
-			return out, err
+		out, err := removeTunnel(peerID)
+		if err == nil {
+			g6DropForRemovedTunnel(peerID, base)
 		}
-		// mirror of hashem.sh remove_tunnel_force(): GRE + FRP gone, panel untouched.
-		// Implemented via the installer itself (single source of truth) so the
-		// shell-out path and the menu path can never drift apart.
-		out, err := removeViaInstaller("--force")
-		if err != nil {
-			return "", err
-		}
-		firstTunnelForget()
-		// no tunnel is left: the Peer Link to the old server goes with it
-		pruneTunnelLinks()
-		forgetPeerLink()
-		return out, nil
+		return out, err
 	}
 	return "", fmt.Errorf("unknown action")
 }
+
+// removeTunnel removes tunnel peerID (0: the first one), as runAction's
+// "remove-tunnel".
+func removeTunnel(peerID int) (string, error) {
+	if p := findPeer(peerID); peerID > 0 && (p == nil || !isBasePeer(*p)) {
+		return removePeerViaInstaller(peerID)
+	}
+	// The first tunnel next to other tunnels: remove it alone. The full
+	// removal stops every frps*, backhaul* and gre-t* and drops peers.json;
+	// on a foreign server it also drops the other Iran hubs.
+	peers, hubs := loadPeers(), readJoinedHubs()
+	if peerID > 0 || len(peers) > 0 || len(hubs) > 0 {
+		var out string
+		var err error
+		if p := basePeer(peers); p != nil {
+			out, err = removePeerViaInstaller(p.ID)
+		} else if !hasFirstTunnel(localStatus()) && !tunnelExists() {
+			return "", fmt.Errorf("this server has no first tunnel; remove a tunnel by its own card")
+		} else {
+			out, err = removeViaInstaller("--base")
+		}
+		invalidatePeerIfsCache()
+		if err == nil {
+			firstTunnelForget()
+			forgetPeerLink() // it was the link to the first tunnel's other server
+		}
+		return out, err
+	}
+	// mirror of hashem.sh remove_tunnel_force(): GRE + FRP gone, panel untouched.
+	// Implemented via the installer itself (single source of truth) so the
+	// shell-out path and the menu path can never drift apart.
+	out, err := removeViaInstaller("--force")
+	if err != nil {
+		return "", err
+	}
+	firstTunnelForget()
+	// no tunnel is left: the Peer Link to the old server goes with it
+	pruneTunnelLinks()
+	forgetPeerLink()
+	return out, nil
+}
+
+// otherTunnelUnits are the relay and GRE units of the tunnels that are not the
+// first one: the peers of a hub, or the extra Iran hubs of a foreign server.
+func otherTunnelUnits() (relays, gres []string) {
+	for _, p := range loadPeers() {
+		relays = append(relays, peerFrpsSvc(p.ID))
+		if !p.NoGre && p.GreIf != "none" {
+			gres = append(gres, peerGreSvc(p.ID))
+		}
+	}
+	for _, h := range readJoinedHubs() {
+		relays = append(relays, h.Svc)
+		if h.GreIf != "" && h.GreIf != "none" {
+			gres = append(gres, h.GreIf+".service")
+		}
+	}
+	return relays, gres
+}
+
+// firstTunnelName is what the tunnel made in Setup is called: the admin's name
+// for it, else the other server's address. It is one tunnel among the others.
+func firstTunnelName(remote string) string {
+	if n := linkLabel("main"); n != "" {
+		return n
+	}
+	if remote != "" {
+		return "Tunnel · " + remote
+	}
+	return "Tunnel"
+}
+
+// hasFirstTunnel: st describes a first tunnel that exists on this server, up
+// or down.
+func hasFirstTunnel(st tunnelStatus) bool { return st.FrpSvc != "" || baseTunnelConfigured(st) }
 
 // basePeer is the peer record that is the first tunnel itself (peer 1 on the
 // legacy names, or a peer that took gre-tunnel), or nil.
 func basePeer(peers []peerRecord) *peerRecord {
 	for i, p := range peers {
-		if p.Legacy || p.GreIf == "gre-tunnel" || slices.Contains(baseUnits, p.FrpsSvc) {
+		if isBasePeer(p) {
 			return &peers[i]
 		}
 	}
 	return nil
+}
+
+func isBasePeer(p peerRecord) bool {
+	return p.Legacy || p.GreIf == "gre-tunnel" || slices.Contains(baseUnits, p.FrpsSvc)
 }
 
 // tuneViaInstaller runs `hashem.sh optimize|restore|tune-status` and returns its
@@ -341,11 +424,15 @@ func tuneViaInstaller(action string) (string, error) {
 // result. GRE_SKIP_PANEL is irrelevant here (removal never touches the
 // panel), but kept for symmetry with runInstaller.
 func removeViaInstaller(mode string) (string, error) {
+	return removeViaInstallerTO(mode, removePeerTimeout)
+}
+
+func removeViaInstallerTO(mode string, timeout time.Duration) (string, error) {
 	script, err := greScriptPath()
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bash", script, "remove-tunnel", mode)
 	cmd.Env = append(os.Environ(), "GRE_SKIP_PANEL=1", "TERM=dumb", "GRE_PANEL_DIR="+configDir)
@@ -437,19 +524,11 @@ type peerLive struct {
 
 func peersFile() string { return configDir + "/peers.json" }
 
+// loadPeers reads peers.json record by record (peers_load.go): a record with a
+// value of the wrong type no longer hides every tunnel, and a file nothing can
+// read falls back to its last good copy.
 func loadPeers() []peerRecord {
-	data, err := os.ReadFile(peersFile())
-	if err != nil {
-		return nil
-	}
-	var v struct {
-		Peers []peerRecord `json:"peers"`
-	}
-	if err := json.Unmarshal(data, &v); err != nil {
-		logPeersDecodeErr(err)
-		return nil
-	}
-	return v.Peers
+	return loadPeersFile()
 }
 
 var peersDecodeErr sync.Once
@@ -457,7 +536,9 @@ var peersDecodeErr sync.Once
 // logPeersDecodeErr says once why peers.json was not read: every peer tunnel
 // disappears from the panel then, while its services keep running.
 func logPeersDecodeErr(err error) {
-	peersDecodeErr.Do(func() { log.Printf("peers.json: cannot read it, peer tunnels are hidden: %v", err) })
+	peersDecodeErr.Do(func() {
+		log.Printf("peers.json: cannot read it (%v); using its last good copy %s when there is one", err, peersBackupFile())
+	})
 }
 
 func findPeer(id int) *peerRecord {
@@ -475,10 +556,10 @@ func peerFrpsSvc(peerID int) string {
 	if peerID > 0 {
 		if p := findPeer(peerID); p != nil && p.FrpsSvc != "" {
 			return p.FrpsSvc
+		} else if p != nil && (p.Legacy || p.GreIf == "gre-tunnel") {
+			return "frps"
 		}
-		if peerID > 1 {
-			return fmt.Sprintf("frps-%d", peerID)
-		}
+		return fmt.Sprintf("frps-%d", peerID)
 	}
 	return "frps"
 }
@@ -487,10 +568,10 @@ func peerGreSvc(peerID int) string {
 	if peerID > 0 {
 		if p := findPeer(peerID); p != nil && p.GreIf != "" {
 			return p.GreIf + ".service"
+		} else if p != nil && (p.Legacy || p.FrpsSvc == "frps") {
+			return "gre-tunnel.service"
 		}
-		if peerID > 1 {
-			return fmt.Sprintf("gre-t%d.service", peerID)
-		}
+		return fmt.Sprintf("gre-t%d.service", peerID)
 	}
 	return "gre-tunnel.service"
 }
@@ -501,7 +582,15 @@ func peerPingTarget(peerID int) string {
 			return p.PeerGre
 		}
 	}
-	return localStatus().GrePeer
+	if t := localStatus().GrePeer; t != "" {
+		return t
+	}
+	for _, p := range loadPeers() { // no first tunnel
+		if p.PeerGre != "" {
+			return p.PeerGre
+		}
+	}
+	return ""
 }
 
 // livePeersFrom derives every peer's live state from an already collected host
@@ -570,12 +659,21 @@ func (l *peerLive) applyHealth(sig LinkSignals, ic icmpResult) {
 	l.FrpOnly = l.Linked && !l.PingOK
 }
 
+// removePeerTimeout bounds `hashem.sh remove-peer`. It stops the tunnel's
+// units, releases its firewall rules and its reserved ports: on a hub with many
+// tunnels and ufw that took longer than the 30 s it had, the installer was
+// killed, and the tunnel could never be removed from the panel.
+var removePeerTimeout = 120 * time.Second
+
 func removePeerViaInstaller(id int) (string, error) {
 	script, err := greScriptPath()
 	if err != nil {
+		if p := findPeer(id); p != nil {
+			return removePeerDirect(p)
+		}
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), removePeerTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bash", script, "remove-peer", "--id", fmt.Sprint(id), "--force")
 	cmd.Env = append(os.Environ(), "GRE_SKIP_PANEL=1", "TERM=dumb", "GRE_PANEL_DIR="+configDir)
@@ -585,14 +683,24 @@ func removePeerViaInstaller(id int) (string, error) {
 		o = fmt.Sprintf("peer %d removed", id)
 	}
 	if runErr != nil {
-		// Stale installer without remove-peer: fall back to direct removal
-		// from the registry record (same units the installer would stop).
-		if p := findPeer(id); p != nil && isMissingRemovePeer(o) {
+		// The installer failed (an old one without remove-peer, a peers.json
+		// it cannot read, a unit that does not stop, the timeout): while the
+		// record is still there, remove the tunnel from its record here, with
+		// the same units the installer would stop. A tunnel the panel shows
+		// can always be removed from the panel.
+		if p := findPeer(id); p != nil {
 			if fo, ferr := removePeerDirect(p); ferr == nil {
-				return fo, nil
+				invalidatePeerIfsCache()
+				return o + "\n" + fo, nil
 			} else {
-				return o, fmt.Errorf("remove-peer failed (%v) and fallback failed: %v", runErr, ferr)
+				return o, fmt.Errorf("remove-peer failed (%v) and the direct removal failed too: %v", runErr, ferr)
 			}
+		}
+		if ctx.Err() != nil {
+			// killed after it dropped the record: the tunnel is gone
+			invalidatePeerIfsCache()
+			pruneTunnelLinks()
+			return o, nil
 		}
 		return o, fmt.Errorf("remove-peer failed: %w", runErr)
 	}
@@ -629,8 +737,8 @@ func stripANSI(s string) string {
 // Legacy peer 1 is the first tunnel; an installer this old can only remove
 // every tunnel with it, so it is refused until hashem.sh is updated.
 func removePeerDirect(p *peerRecord) (string, error) {
-	if p.Legacy {
-		return "", fmt.Errorf("this hashem.sh cannot remove the first tunnel alone; run `hashem update` first")
+	if isBasePeer(*p) {
+		return "", fmt.Errorf("the first tunnel cannot be removed without hashem.sh; run `hashem update`, then remove it again")
 	}
 	greSvc := p.GreIf
 	if greSvc == "" {
@@ -640,14 +748,32 @@ func removePeerDirect(p *peerRecord) (string, error) {
 	if frpsSvc == "" {
 		frpsSvc = fmt.Sprintf("frps-%d", p.ID)
 	}
-	exec.Command("systemctl", "stop", frpsSvc, greSvc+".service").CombinedOutput()
-	exec.Command("systemctl", "disable", frpsSvc, greSvc+".service").CombinedOutput()
-	os.Remove("/etc/systemd/system/" + frpsSvc + ".service")
-	os.Remove("/etc/systemd/system/" + greSvc + ".service")
+	units := []string{frpsSvc}
+	if greSvc != "none" {
+		units = append(units, greSvc+".service")
+	}
+	if strings.HasPrefix(frpsSvc, "frps") {
+		units = append(units, fmt.Sprintf("frps-wss-%d", p.ID)) // its WSS front, when it has one
+	}
+	if strings.HasPrefix(frpsSvc, "backhaul-") {
+		units = append(units, "backhaul-udp-"+strings.TrimPrefix(frpsSvc, "backhaul-")) // its UDP companion
+	}
+	stopUnitsHard(units)
+	for _, u := range units {
+		u = strings.TrimSuffix(u, ".service")
+		os.Remove(filepath.Join(systemdUnitDir, u+".service"))
+	}
 	os.Remove(filepath.Join(frpDir, fmt.Sprintf("frps-%d.toml", p.ID)))
-	exec.Command("systemctl", "daemon-reload").CombinedOutput()
-	exec.Command("systemctl", "reset-failed").CombinedOutput()
-	exec.Command("ip", "tunnel", "del", greSvc).CombinedOutput()
+	os.Remove(filepath.Join(backhaulDir, fmt.Sprintf("server-%d.toml", p.ID)))
+	if strings.HasPrefix(frpsSvc, "backhaul-") {
+		os.Remove(filepath.Join(backhaulDir, "udp", frpsSvc+".toml"))
+	}
+	runCmdTimeout(30*time.Second, "systemctl", "daemon-reload")
+	runCmdTimeout(10*time.Second, "systemctl", "reset-failed")
+	if greSvc != "none" {
+		runCmdTimeout(5*time.Second, "ip", "link", "del", greSvc)
+		runCmdTimeout(5*time.Second, "ip", "tunnel", "del", greSvc)
+	}
 	peers := loadPeers()
 	keep := peers[:0]
 	for _, q := range peers {
@@ -655,12 +781,25 @@ func removePeerDirect(p *peerRecord) (string, error) {
 			keep = append(keep, q)
 		}
 	}
-	data, _ := json.MarshalIndent(map[string]any{"peers": keep}, "", "  ")
-	if err := os.WriteFile(peersFile(), append(data, '\n'), 0600); err != nil {
+	if err := writePeers(keep); err != nil {
 		return "", err
 	}
+	invalidatePeerIfsCache()
 	pruneTunnelLinks()
 	return fmt.Sprintf("peer '%s' (id %d) removed", p.Name, p.ID), nil
+}
+
+// stopUnitsHard stops and disables units, and kills what does not stop in
+// 20 s: a unit stuck in its stop job held the removal of its tunnel forever.
+func stopUnitsHard(units []string) {
+	if len(units) == 0 {
+		return
+	}
+	if _, err := runCmdTimeout(25*time.Second, "systemctl", append([]string{"stop"}, units...)...); err != nil {
+		runCmdTimeout(10*time.Second, "systemctl", append([]string{"kill", "-s", "KILL"}, units...)...)
+		runCmdTimeout(10*time.Second, "systemctl", append([]string{"stop", "--no-block"}, units...)...)
+	}
+	runCmdTimeout(20*time.Second, "systemctl", append([]string{"disable"}, units...)...)
 }
 
 // ---- local inspection (reads systemd + ip, never writes except via actions) ----
@@ -692,6 +831,9 @@ type tunnelStatus struct {
 	ProxyPorts   []int    `json:"proxy_ports"`
 	Ports        []int    `json:"ports,omitempty"`
 	BindPort     int      `json:"bind_port"`
+	// BasePeer: the first tunnel has a record in peers.json under this id, so
+	// it is shown and managed as that peer, not a second time on its own.
+	BasePeer int `json:"base_peer,omitempty"`
 	// TuneBackup: hashem.sh optimize saved the previous settings, so Restore works.
 	TuneBackup bool `json:"tune_backup"`
 }
@@ -751,6 +893,27 @@ func localStatus() tunnelStatus {
 	return localStatusFrom(directView(nil))
 }
 
+// roleOfTunnels is the role of a server without a first tunnel.
+func roleOfTunnels(v *hostView, peers []peerRecord, hubs []joinedHub) string {
+	bh := false
+	for _, p := range peers {
+		if !strings.HasPrefix(peerCarrier(p).Engine, "backhaul") && peerCarrier(p).Engine != "gre-backhaul" {
+			return "iran (server)"
+		}
+		bh = true
+	}
+	for u, on := range v.active {
+		bh = bh || (on && strings.HasPrefix(u, "backhaul-server-"))
+	}
+	switch {
+	case bh:
+		return "iran (backhaul)"
+	case len(hubs) > 0:
+		return "foreign (client)"
+	}
+	return ""
+}
+
 // localStatusFrom derives the base tunnel state from a collected host view plus
 // the config files; it runs no commands itself.
 func localStatusFrom(v *hostView) tunnelStatus {
@@ -806,31 +969,30 @@ func localStatusFrom(v *hostView) tunnelStatus {
 			break
 		}
 	}
-	if st.Role == "" {
-		// per-peer Backhaul units (backhaul-server-N) created for extra peers
-		var per []string
-		for u, on := range v.active {
-			if on && strings.HasPrefix(u, "backhaul-server-") {
-				per = append(per, u)
-			}
-		}
-		if len(per) > 0 {
-			sort.Strings(per) // deterministic: lowest unit name wins
-			st.FrpUp = true
-			st.FrpSvc = per[0]
-			st.Role = "iran (backhaul)"
-		}
-	}
+	peers, hubs := loadPeers(), readJoinedHubs()
 	if st.Role == "" {
 		// fall back to config presence, but only for an engine that is
-		// actually installed; a stale config alone must not claim a role
+		// actually installed; a stale config alone must not claim a role. Nor
+		// may a left-over client config on a server that serves tunnels, or a
+		// server config on one that only dials Iran hubs.
 		for _, c := range staleConfigCandidates() {
+			iran := strings.HasPrefix(c.role, "iran")
+			if (len(peers) > 0 && !iran) || (len(peers) == 0 && len(hubs) > 0 && iran) {
+				continue
+			}
 			if fileExists(c.path) && engineBinaryPresent(c.engine) {
 				st.Role = c.role
 				st.FrpSvc = c.svc
 				break
 			}
 		}
+	}
+	if st.Role == "" {
+		// No first tunnel (it was removed, or every tunnel was added by its
+		// number): the tunnels that are there say what this server is. None of
+		// them becomes the first tunnel; naming a peer's unit here showed that
+		// peer twice, and an FRP peer gave no role at all.
+		st.Role = roleOfTunnels(v, peers, hubs)
 	}
 	// ports & proxies from Backhaul or FRP
 	if strings.HasPrefix(st.FrpSvc, "backhaul") {
@@ -879,13 +1041,16 @@ func localStatusFrom(v *hostView) tunnelStatus {
 					}
 				}
 			}
+			// Proxies keep the entries as written ("1051-1060", "2083=8443"),
+			// for display and editing; ProxyPorts is every port they listen
+			// on, a range expanded: the port registry, the free-port
+			// suggestion and the port count need them all, not only 1051.
+			var norm []string
 			for _, pStr := range bc.Ports {
 				st.Proxies = append(st.Proxies, pStr)
-				basePart := strings.Split(strings.Split(pStr, "-")[0], "=")[0]
-				if v, err := strconv.Atoi(basePart); err == nil {
-					st.ProxyPorts = append(st.ProxyPorts, v)
-				}
+				norm = append(norm, normalizeBackhaulPort(strings.TrimSpace(pStr)))
 			}
+			st.ProxyPorts = append(st.ProxyPorts, expandNumericPorts(norm)...)
 		}
 	} else {
 		if st.FrpSvc != "" {
@@ -1073,6 +1238,30 @@ func switchTunnelEngine(targetEngine, targetTransport string) (string, error) {
 	return switchTunnelEngineWith(targetEngine, targetTransport, engineOpts{})
 }
 
+// currentForwardPorts is what the first tunnel forwards now: every port, for
+// FRP, and the entries as written for Backhaul ("1051-1060", "2083=8443").
+// An entry is never repeated port by port: Backhaul cannot listen twice on
+// one port, and "2083" next to "2083=8443" would take the mapping's port.
+func currentForwardPorts(st tunnelStatus) (ports []int, raw []string) {
+	ports = append(ports, st.ProxyPorts...)
+	for _, p := range st.Proxies {
+		// FRP's proxies are names (tcp_443, udp_443, ...)
+		if p = normalizeBackhaulPort(strings.TrimSpace(p)); isValidPortOrRangeOrMapping(p) && !slices.Contains(raw, p) {
+			raw = append(raw, p)
+		}
+	}
+	covered := map[int]bool{}
+	for _, p := range peerUserPorts(peerRecord{RawPorts: raw}) {
+		covered[p] = true
+	}
+	for _, p := range st.ProxyPorts {
+		if !covered[p] {
+			raw = append(raw, strconv.Itoa(p))
+		}
+	}
+	return ports, raw
+}
+
 func switchTunnelEngineWith(targetEngine, targetTransport string, o engineOpts) (string, error) {
 	targetEngine = strings.ToLower(strings.TrimSpace(targetEngine))
 	if targetEngine != "frp" && targetEngine != "backhaul" && targetEngine != "gre-backhaul" {
@@ -1156,27 +1345,7 @@ func switchTunnelEngineWith(targetEngine, targetTransport string, o engineOpts) 
 		token = randomToken(32)
 	}
 
-	for _, p := range st.ProxyPorts {
-		proxyPorts = append(proxyPorts, p)
-		rawPorts = append(rawPorts, strconv.Itoa(p))
-	}
-	for _, p := range st.Proxies {
-		// st.Proxies holds FRP proxy *names* (tcp_443, udp_443, ...); only
-		// real ports, ranges or mappings belong in Backhaul's port list.
-		if !isValidPortOrRangeOrMapping(p) {
-			continue
-		}
-		found := false
-		for _, rp := range rawPorts {
-			if rp == p {
-				found = true
-				break
-			}
-		}
-		if !found {
-			rawPorts = append(rawPorts, p)
-		}
-	}
+	proxyPorts, rawPorts = currentForwardPorts(st)
 	if len(o.Ports) > 0 || len(o.Raw) > 0 {
 		proxyPorts, rawPorts = append([]int(nil), o.Ports...), append([]string(nil), o.Raw...)
 		if len(rawPorts) == 0 {

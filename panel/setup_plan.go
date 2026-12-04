@@ -39,6 +39,7 @@ type setupPlanUplink struct {
 	IranPub string `json:"iran_pub"`
 	Engine  string `json:"engine,omitempty"`
 	Proof   string `json:"proof,omitempty"`
+	Session string `json:"session,omitempty"` // up | down: its control connection now ("" from an older panel)
 }
 
 type setupPlan struct {
@@ -52,6 +53,17 @@ type setupPlan struct {
 	RelayTaken string            `json:"relay_taken,omitempty"` // ?relay=N: why N is not free
 	Clashes    map[string]string `json:"clashes,omitempty"`     // wanted port -> who holds it
 	Pro        map[string]bool   `json:"pro"`                   // what this server's own license allows (read only)
+	FirstAlone bool              `json:"first_alone"`           // removing the first tunnel here leaves the others (false: an older panel)
+}
+
+// setupPlanSessions: which tunnels this server dials are connected, by hub id
+// (test hook).
+var setupPlanSessions = func() map[int]bool {
+	m := map[int]bool{}
+	for _, h := range joinedHubsView() {
+		m[h.ID] = h.Session
+	}
+	return m
 }
 
 const setupPlanPortMin, setupPlanPortMax = 7001, 7999
@@ -173,8 +185,33 @@ func firstTunnelSave(r firstTunnelRec) {
 	_ = writeFile0600(firstTunnelFile(), b)
 }
 
-// firstTunnelForget: the first tunnel was removed.
-func firstTunnelForget() { _ = os.Remove(firstTunnelFile()) }
+// firstTunnelForget: the first tunnel was removed. Its name goes too (the next
+// first tunnel must not come up with it), and what old installs recorded about
+// it in setup.json, all but this server's own address: its token and GRE
+// addresses were handed out as a bundle for a tunnel that is gone.
+func firstTunnelForget() {
+	_ = os.Remove(firstTunnelFile())
+	if linkLabel("main") != "" {
+		_ = setLinkName("main", "")
+	}
+	path := filepath.Join(configDir, "setup.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var m map[string]any
+	if json.Unmarshal(b, &m) != nil {
+		return
+	}
+	for k := range m {
+		if k != "local_public" {
+			delete(m, k)
+		}
+	}
+	if out, err := json.Marshal(m); err == nil {
+		_ = writeFileAtomic(path, out, 0o600)
+	}
+}
 
 // firstTunnel is the first tunnel as the plan sees it.
 type firstTunnel struct {
@@ -235,7 +272,7 @@ func buildSetupPlan(wanted string, relay int) setupPlan {
 	ft := firstTunnelInfo()
 	p := setupPlan{Public: info.PublicIP, Side: info.Side, Exists: ft.Exists,
 		Peers: []setupPlanPeer{}, Uplinks: []setupPlanUplink{}, GreUsed: []string{},
-		Pro: map[string]bool{"backhaul": hasPro(proBackhaul), "cluster": hasPro("cluster")}}
+		Pro: map[string]bool{"backhaul": hasPro(proBackhaul), "cluster": hasPro("cluster")}, FirstAlone: true}
 	if p.Public == "" {
 		p.Public = detectPublicIP()
 	}
@@ -269,12 +306,20 @@ func buildSetupPlan(wanted string, relay int) setupPlan {
 		}
 		gre[h.IranGre] = true
 	}
-	if addrs, err := net.InterfaceAddrs(); err == nil {
-		for _, a := range addrs {
-			if ip, _, err := net.ParseCIDR(a.String()); err == nil && ip.To4() != nil {
-				gre[ip.String()] = true
+	if len(p.Uplinks) > 0 {
+		up := setupPlanSessions()
+		for i := range p.Uplinks {
+			p.Uplinks[i].Session = "down"
+			if up[p.Uplinks[i].Hub] {
+				p.Uplinks[i].Session = "up"
 			}
 		}
+	}
+	for _, a := range greConnected() {
+		gre[a] = true
+	}
+	for _, a := range clusterGre() {
+		gre[a] = true
 	}
 	for a := range gre {
 		if a != "" {

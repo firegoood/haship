@@ -61,8 +61,8 @@ func TestRescuePeerAllowedAcceptsKnownPeersAndTunnelTokens(t *testing.T) {
 		want             bool
 	}{
 		{"designated rescue IP", "203.0.113.50", "", true},
-		{"peer registry IP", "198.51.100.23", "", true},
-		{"legacy peer IP", "198.51.100.24", "", true},
+		{"peer registry IP alone is not a secret", "198.51.100.23", "", false},
+		{"legacy peer IP alone is not a secret", "198.51.100.24", "", false},
 		{"main peer-link secret", "192.0.2.200", mainSecret, true},
 		{"per-tunnel token", "192.0.2.200", peerToken, true},
 		{"legacy tunnel token", "192.0.2.200", mainToken, true},
@@ -87,9 +87,9 @@ func TestRescuePeerAuthWrapper(t *testing.T) {
 	h := requireRescuePeerAuth(func(w http.ResponseWriter, r *http.Request) { called = true })
 
 	rr := httptest.NewRecorder()
-	h(rr, rescueAuthReq("198.51.100.23", ""))
+	h(rr, rescueAuthReq("198.51.100.23", "peer-two-token"))
 	if !called || rr.Code != http.StatusOK {
-		t.Fatalf("known peer must pass: called=%v status=%d", called, rr.Code)
+		t.Fatalf("known peer with its tunnel token must pass: called=%v status=%d", called, rr.Code)
 	}
 
 	called = false

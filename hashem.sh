@@ -1532,7 +1532,11 @@ carrier_apply() {
             DEV_IP=$(ip -o -4 addr show dev "$dev" 2>/dev/null | awk '{print $4}' | head -1)
             if [[ -z "$DEV_IP" ]]; then
                 if [[ "$dev" == "$TUNNEL_NAME" ]]; then
-                    if [[ -f "/etc/frp/frps.toml" ]]; then
+                    # the address its unit sets, else the default
+                    DEV_IP=$(grep -o "addr replace [0-9.]*/30" "/etc/systemd/system/${dev}.service" 2>/dev/null | awk '{print $3; exit}')
+                    if [[ -n "$DEV_IP" ]]; then
+                        :
+                    elif [[ -f "/etc/frp/frps.toml" ]]; then
                         DEV_IP="10.10.10.2/30"
                     elif [[ -f "/etc/frp/frpc.toml" ]]; then
                         DEV_IP="10.10.10.1/30"
@@ -1913,6 +1917,115 @@ prompt_ports() { # $1=varname $2=label — at least one valid port
 
 # validate_setup_common checks non-interactive args with the same rules as
 # the prompts above. Prints a clear error per bad field, returns non-zero.
+# Inner GRE addresses (gre_pair.go in the panel has the same rules). A tunnel's two ends are the two hosts of one /30.
+#   gre_py free                the first free pair: "IRAN FOREIGN"
+#   gre_py clash A B [IFACE]   why A/B cannot be used; IFACE's own address and
+#                              the tunnel recorded for it do not count. A line that starts with
+#                              "warn:" is only a network of this server around the pair.
+gre_py() {
+    command -v python3 >/dev/null 2>&1 || return 0
+    PEERS_F="${PEERS_FILE:-}" HUBS_F="${HUBS_FILE:-}" IRAN_D="$IRAN_GRE_IP" FOREIGN_D="$FOREIGN_GRE_IP" \
+        ADDRS=$(ip -o -4 addr show 2>/dev/null | awk '{print $2, $4}') python3 - "$@" <<'PYEOF'
+import ipaddress, json, os, sys
+net = lambda a: ipaddress.ip_network(a if "/" in a else a + "/30", strict=False)
+op, args = sys.argv[1], sys.argv[2:]
+skip = args[2] if op == "clash" and len(args) > 2 else ""
+used = []  # (network, who, is a tunnel)
+own = set()
+for line in os.environ.get("ADDRS", "").splitlines():
+    f = line.split()
+    if len(f) == 2 and skip and f[0].split("@")[0] == skip:
+        own.add(f[1].split("/")[0])
+    if len(f) != 2 or f[0].split("@")[0] in ("lo", skip):
+        continue
+    try:
+        n = ipaddress.ip_interface(f[1])
+    except ValueError:
+        continue
+    used.append((net(str(n.ip)), f[0].split("@")[0], True))
+    if n.network.prefixlen < 30:
+        used.append((n.network, f[0].split("@")[0] + " " + str(n.network), False))
+for f, key, ends in (("PEERS_F", "peers", ("local_gre", "peer_gre")), ("HUBS_F", "hubs", ("iran_gre", "foreign_gre"))):
+    try:
+        recs = json.load(open(os.environ[f])).get(key, [])
+    except Exception:
+        continue
+    for r in recs:
+        if r.get("gre_if") in (skip, "none", "") and r.get("gre_if") is not None:
+            continue
+        for e in ends:
+            try:
+                used.append((net(r.get(e) or ""), r.get("name") or key, True))
+            except ValueError:
+                pass
+def hit(a):
+    n = net(a)
+    return sorted((u for u in used if u[0].overlaps(n)), key=lambda u: not u[2])
+if op == "free":
+    c = [(os.environ["IRAN_D"], os.environ["FOREIGN_D"])]
+    c += [("10.1%d.0.2" % k, "10.1%d.0.1" % k) for k in range(1, 90)]
+    c += [("172.30.%d.2" % k, "172.30.%d.1" % k) for k in range(1, 61)]
+    c += [("192.168.%d.2" % k, "192.168.%d.1" % k) for k in range(191, 251)]
+    for a, b in c:
+        if not hit(a):
+            print(a, b)
+            break
+else:
+    a, b = args[0].split("/")[0], args[1].split("/")[0]
+    try:
+        # the pair a tunnel has now stays allowed, whatever its shape
+        if a not in own and (net(a) != net(b) or a == b or not all(0 < int(ipaddress.ip_address(x)) % 4 < 3 for x in (a, b))):
+            print("%s and %s are not the two ends of one /30 (as 10.11.0.2 and 10.11.0.1)" % (a, b))
+            sys.exit()
+    except ValueError:
+        sys.exit()
+    h = hit(a)
+    if h:
+        print(("%s/30 is already used by %s" if h[0][2] else "warn:%s/30 is inside this server's network %s") % (net(a).network_address, h[0][1]))
+PYEOF
+}
+
+# gre_pair_ok A B [IFACE]: refuses a pair another tunnel uses, warns about one
+# inside a network of this server.
+gre_pair_ok() {
+    local why
+    why=$(gre_py clash "$@" 2>/dev/null)
+    case "$why" in
+        "") return 0 ;;
+        warn:*) echo -e "${YELLOW}[!] GRE ${why#warn:}: its hosts at these two addresses are not reachable any more.${NC}"; return 0 ;;
+    esac
+    echo -e "${RED}[!] GRE address: ${why}.${NC}"
+    local f; f=$(gre_py free 2>/dev/null)
+    [[ -n "$f" ]] && echo -e "${YELLOW}    Free here: --local-gre ${f% *} --peer-gre ${f#* } (Iran side).${NC}"
+    return 1
+}
+
+# gre_other_end A: the other host of A's /30.
+gre_other_end() {
+    local a=${1%/*} d
+    d=${a##*.}
+    [[ "$d" =~ ^[0-9]+$ ]] || return 0
+    if (( d % 2 == 0 )); then echo "${a%.*}.$((d - 1))"; else echo "${a%.*}.$((d + 1))"; fi
+}
+
+# gre_default_pair: the pair a first tunnel gets when none is given: the one
+# it has now, else a free one. Prints "IRAN FOREIGN".
+gre_default_pair() {
+    local f="" own
+    if ip link show "$TUNNEL_NAME" >/dev/null 2>&1; then
+        own=$(ip -o -4 addr show 2>/dev/null | awk -v d="$TUNNEL_NAME" '{sub(/@.*/, "", $2)} $2 == d {sub(/\/.*/, "", $4); print $4; exit}')
+        # on a server that was the foreign end the same pair, the other way round
+        case "$own" in
+            "") ;;
+            *[13579]) f="$(gre_other_end "$own") $own" ;;
+            *) f="$own $(gre_other_end "$own")" ;;
+        esac
+    else
+        f=$(gre_py free 2>/dev/null)
+    fi
+    echo "${f:-$IRAN_GRE_IP $FOREIGN_GRE_IP}"
+}
+
 validate_setup_common() { # $1=local_pub $2=remote_pub $3=frp_port $4=local_gre
     local ok=1
     is_valid_ip "$1" || { echo -e "${RED}[!] Invalid local public IP: '$1'${NC}"; ok=0; }
@@ -2622,6 +2735,23 @@ spoof_mark_enabled() {
 
 # cli_spoof: terminal entry for the Spoof Tunnel. Mutating actions need Pro,
 # checked through the panel binary (same key/rules as the panel).
+# cli_g6fwd: IPv6 GRE Forward links (the panel binary does the work; new
+# links are made in the panel's Setup, engine IPv6 GRE, on the Iran server).
+cli_g6fwd() {
+    if [[ ! -x "$PANEL_BIN" ]]; then
+        echo -e "${RED}[!] The panel is not installed on this server; IPv6 GRE Forward needs it.${NC}"
+        return 1
+    fi
+    "$PANEL_BIN" g6fwd "$@"
+}
+
+# g6fwd_watch: "G6 id=N tunnel=T role=R unit=active ping=ok peer=IP" per
+# running link, for watchdog_check.
+g6fwd_watch() {
+    [[ -x "$PANEL_BIN" && -s /etc/gre-panel/g6fwd.json ]] || return 0
+    timeout 30 "$PANEL_BIN" g6fwd check 2>/dev/null
+}
+
 cli_spoof() {
     local SUB="${1:-status}"
     case "$SUB" in
@@ -5113,7 +5243,7 @@ peer_list() { peer_init; cat "$PEERS_FILE"; }
 peer_next_id() {
     peer_require_py || return 1
     PEERS_F="$PEERS_FILE" MAX_PEERS="$MAX_PEERS" python3 -c \
-'import json,os; d=json.load(open(os.environ["PEERS_F"])); used={p["id"] for p in d.get("peers",[])}; ids=[i for i in range(1,int(os.environ["MAX_PEERS"])+1) if i not in used]; print(ids[0] if ids else 0)'
+'import json,os; d=json.load(open(os.environ["PEERS_F"])); used={int(str(p.get("id","0")).strip() or 0) for p in d.get("peers",[]) if str(p.get("id","")).strip().isdigit()}; ids=[i for i in range(1,int(os.environ["MAX_PEERS"])+1) if i not in used]; print(ids[0] if ids else 0)'
 }
 
 # space-separated "port:peername" of all claimed reverse ports
@@ -5125,8 +5255,10 @@ peer_ports_used() {
 
 # $1=id -> compact JSON record or empty
 peer_get() {
+    # the id may have been written as a string ("3"): it must still be found,
+    # or the tunnel can never be removed
     PEERS_F="$PEERS_FILE" PEER_ID="$1" python3 -c \
-'import json,os; d=json.load(open(os.environ["PEERS_F"])); m=[p for p in d.get("peers",[]) if p["id"]==int(os.environ["PEER_ID"])]; print(json.dumps(m[0]) if m else "")'
+'import json,os; d=json.load(open(os.environ["PEERS_F"])); m=[p for p in d.get("peers",[]) if str(p.get("id","")).strip()==os.environ["PEER_ID"]]; print(json.dumps(m[0]) if m else "")'
 }
 
 peer_token() {
@@ -5172,6 +5304,11 @@ release_frps_port() {
     return "$busy"
 }
 
+# hashem_gre_names: the GRE interfaces of the tunnels that are not the first one.
+hashem_gre_names() {
+    ip -o link show 2>/dev/null | awk -F': ' '{sub(/@.*/, "", $2); print $2}' | grep -E '^gre-[th][0-9]+$'
+}
+
 # remove_hashem_tunnel_ifaces deletes only the tunnels hashem made (M19):
 # gre-tunnel, gre-tN and the gre_if names in peers.json, plus FOU ports that
 # carry GRE (ipproto 47) and the WSS bridge port. It used to delete every
@@ -5179,7 +5316,7 @@ release_frps_port() {
 remove_hashem_tunnel_ifaces() {
     command -v ip >/dev/null 2>&1 || return 0
     local gif names
-    names="$TUNNEL_NAME $(ip -o link show 2>/dev/null | awk -F': ' '{sub(/@.*/, "", $2); print $2}' | grep -E '^gre-[th][0-9]+$')"
+    names="$TUNNEL_NAME $(hashem_gre_names)"
     if [[ -f "$PEERS_FILE" ]]; then
         names="$names $(grep -o '"gre_if": *"[^"]*"' "$PEERS_FILE" 2>/dev/null | cut -d'"' -f4)"
     fi
@@ -5324,14 +5461,20 @@ cli_add_peer() {
         echo -e "${RED}[!] Control port ${FRP_PORT} is already in use on this server — use another one.${NC}"
         return 1
     fi
-    # GRE inner IPs must be unique across peers
-    if grep -q "\"local_gre\": *\"${LOCAL_GRE}\"" "$PEERS_FILE" || grep -q "\"peer_gre\": *\"${LOCAL_GRE}\"" "$PEERS_FILE"; then
-        echo -e "${RED}[!] GRE IP ${LOCAL_GRE} is already used by another peer.${NC}"; return 1
-    fi
+    # the pair must be free: another tunnel's /30 would share its routes
+    gre_pair_ok "$LOCAL_GRE" "$PEER_GRE" || return 1
     [[ -z "$NAME" ]] && NAME="peer-${ID}"
+    # this server's first tunnel (the hub copy makes it with add-peer too):
+    # what setup-iran does around it, so a fresh hub is set up the same way
+    local FIRST_TUN=1
+    tunnel_present && FIRST_TUN=0
+    grep -q '"id"' "$PEERS_FILE" 2>/dev/null && FIRST_TUN=0
+    [[ "$FIRST_TUN" -eq 1 ]] && { backup_configs "pre_setup_iran" >/dev/null 2>&1 || true; ensure_dependencies_smart; }
     install_frp_binaries || return 1
-    if [[ "$ID" -eq 1 ]] && ! tunnel_present; then
-        # first tunnel keeps legacy names (gre-tunnel, frps) — old setups untouched
+    if [[ "$ID" -eq 1 && "$FIRST_TUN" -eq 1 ]]; then
+        # this server's first tunnel keeps the old names (gre-tunnel, frps).
+        # Not one that only gets number 1 because the first was removed: it is
+        # one tunnel among others, under its own names.
         setup_gre_systemd "$LOCAL_PUB" "$REMOTE_PUB" "$LOCAL_GRE" "$PEER_GRE"
         [[ "$POOLED" == 1 ]] && LB_BIND_ADDR=$(lb_addr_for_svc frps)
         peer_write_frps "" "$FRP_PORT" "$TOKEN"
@@ -5352,6 +5495,11 @@ cli_add_peer() {
         return 1
     fi
     frps_ufw_open "$FRP_PORT" "$CLEANED"
+    if [[ "$FIRST_TUN" -eq 1 ]]; then
+        tune_apply >/dev/null 2>&1 || true
+        watchdog_timer_ensure >/dev/null 2>&1 || true  # drives Auto-Pool + schedules, not just alerts
+        init_watchdog_json >/dev/null 2>&1 || true
+    fi
     if [[ "${PEER_FRP_TRANSPORT:-tcp}" == "wss" ]]; then
         local _fsuf=""; [[ "$LEGACY" == "true" ]] || _fsuf="-${ID}"
         frps_wss_front_ensure "$_fsuf" "$FRP_PORT" || echo -e "${YELLOW}[!] WSS TLS front could not be started for this peer.${NC}"
@@ -5371,7 +5519,10 @@ rec = {"id": int(iid), "name": name, "local_pub": lip,
 if os.environ.get("FRP_TRANS", "tcp") != "tcp":
     rec["frp_transport"] = os.environ["FRP_TRANS"]
 d.setdefault("peers", []).append(rec)
-json.dump(d, open(f, "w"), indent=2)
+tmp = f + ".tmp"
+json.dump(d, open(tmp, "w"), indent=2)
+os.chmod(tmp, 0o600)
+os.replace(tmp, f)
 PYEOF
     echo -e "${GREEN}[OK] Peer '${NAME}' (id ${ID}) added: GRE ${LOCAL_PUB} <-> ${REMOTE_PUB} (${LOCAL_GRE} peer ${PEER_GRE} on ${GRE_IF}), ${FRPS_SVC} :${FRP_PORT}${NC}"
     echo -e "${YELLOW}Token for '${NAME}': ${TOKEN} (enter it on the FOREIGN side with ports: ${CLEANED})${NC}"
@@ -5393,10 +5544,10 @@ cli_remove_peer() {
     rec=$(peer_get "$ID")
     [[ -n "$rec" ]] || { echo -e "${RED}[!] No peer with id $ID.${NC}"; return 1; }
     local NAME GIF SVC LEG
-    NAME=$(echo "$rec" | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')
-    GIF=$(echo "$rec" | python3 -c 'import json,sys; print(json.load(sys.stdin)["gre_if"])')
-    SVC=$(echo "$rec" | python3 -c 'import json,sys; print(json.load(sys.stdin)["frps_svc"])')
-    LEG=$(echo "$rec" | python3 -c 'import json,sys; print("1" if json.load(sys.stdin).get("legacy") else "0")')
+    NAME=$(echo "$rec" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name") or "peer-'"$ID"'")')
+    GIF=$(echo "$rec" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("gre_if") or "gre-t'"$ID"'")')
+    SVC=$(echo "$rec" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("frps_svc") or "frps-'"$ID"'")')
+    LEG=$(echo "$rec" | python3 -c 'import json,sys; print("1" if str(json.load(sys.stdin).get("legacy")).lower() in ("true","1") else "0")')
     if [[ "$FORCE" -ne 1 ]]; then
         read -p "Remove peer '${NAME}' (id ${ID})? GRE + its frps go away. (y/N): " CONFIRM
         [[ "$CONFIRM" =~ ^[Yy]$ ]] || { echo -e "${YELLOW}[*] Aborted.${NC}"; return 0; }
@@ -5407,7 +5558,12 @@ cli_remove_peer() {
     else
         frps_wss_front_remove "-${ID}"
         [[ "$SVC" == backhaul-* ]] && backhaul_udp_remove "$SVC"
-        systemctl stop "$SVC" "${GIF}.service" >/dev/null 2>&1
+        # a unit stuck in its stop job held the removal (and the panel's
+        # request) for minutes: stop it with a limit, then kill it
+        if ! timeout 25 systemctl stop "$SVC" "${GIF}.service" >/dev/null 2>&1; then
+            systemctl kill -s KILL "$SVC" "${GIF}.service" >/dev/null 2>&1 || true
+            systemctl stop --no-block "$SVC" "${GIF}.service" >/dev/null 2>&1 || true
+        fi
         systemctl disable "$SVC" "${GIF}.service" >/dev/null 2>&1
         rm -f "/etc/systemd/system/${SVC}.service" "/etc/systemd/system/${GIF}.service" "/etc/frp/frps-${ID}.toml" "/etc/backhaul/server-${ID}.toml"
         systemctl daemon-reload; systemctl reset-failed >/dev/null 2>&1 || true
@@ -5416,7 +5572,7 @@ cli_remove_peer() {
         fi
     fi
     [[ -f "$PEERS_FILE" ]] && PEERS_F="$PEERS_FILE" PEER_ID="$ID" python3 -c \
-'import json,os; f=os.environ["PEERS_F"]; d=json.load(open(f)); d["peers"]=[p for p in d.get("peers",[]) if p["id"]!=int(os.environ["PEER_ID"])]; json.dump(d,open(f,"w"),indent=2)'
+'import json,os; f=os.environ["PEERS_F"]; d=json.load(open(f)); d["peers"]=[p for p in d.get("peers",[]) if str(p.get("id","")).strip()!=os.environ["PEER_ID"]]; t=f+".tmp"; json.dump(d,open(t,"w"),indent=2); os.chmod(t,0o600); os.replace(t,f)'
     # what the panel learned about that server's panel (address, pinned certificate)
     tunnel_link_forget "$ID"
     # its ports: out of the firewall and the kernel's reserved list again
@@ -5517,6 +5673,10 @@ cli_add_backhaul_peer() {
     fi
 
     [[ -z "$NAME" ]] && NAME="peer-${ID}"
+    local FIRST_TUN=1
+    tunnel_present && FIRST_TUN=0
+    grep -q '"id"' "$PEERS_FILE" 2>/dev/null && FIRST_TUN=0
+    [[ "$FIRST_TUN" -eq 1 ]] && { backup_configs "pre_setup_iran" >/dev/null 2>&1 || true; ensure_dependencies_smart; }
     install_backhaul_binaries || return 1
     backhaul_ensure_tls "$TRANSPORT"
 
@@ -5535,7 +5695,8 @@ cli_add_backhaul_peer() {
         ENGINE="gre-backhaul"
         is_valid_ip "$LOCAL_GRE" || { echo -e "${RED}[!] Invalid local GRE IP: '$LOCAL_GRE'${NC}"; return 1; }
         is_valid_ip "$PEER_GRE" || { echo -e "${RED}[!] Invalid peer GRE IP: '$PEER_GRE'${NC}"; return 1; }
-        if [[ "$ID" -eq 1 ]] && ! tunnel_present; then
+        gre_pair_ok "$LOCAL_GRE" "$PEER_GRE" || return 1
+        if [[ "$ID" -eq 1 && "$FIRST_TUN" -eq 1 ]]; then
             GRE_IF="$TUNNEL_NAME"
             setup_gre_systemd "$LOCAL_PUB" "$REMOTE_PUB" "$LOCAL_GRE" "$PEER_GRE"
         else
@@ -5555,6 +5716,11 @@ cli_add_backhaul_peer() {
         return 1
     fi
 
+    if [[ "$FIRST_TUN" -eq 1 ]]; then
+        tune_apply >/dev/null 2>&1 || true
+        watchdog_timer_ensure >/dev/null 2>&1 || true
+        init_watchdog_json >/dev/null 2>&1 || true
+    fi
     # Record peer into peers.json
     local NUM_PORTS_JSON
     NUM_PORTS_JSON=$(python3 -c '
@@ -5590,7 +5756,10 @@ d.setdefault("peers", []).append({
   "ports": json.loads(pjson), "gre_if": gif, "frps_svc": svc, "legacy": False,
   "engine": eng, "transport": trans, "no_gre": nogre == "1", "raw_ports": raw_list
 })
-json.dump(d, open(f, "w"), indent=2)
+tmp = f + ".tmp"
+json.dump(d, open(tmp, "w"), indent=2)
+os.chmod(tmp, 0o600)
+os.replace(tmp, f)
 PYEOF
 
     echo -e "${GREEN}[OK] Backhaul Peer '${NAME}' (id ${ID}) added [Engine: ${ENGINE}, Transport: ${TRANSPORT}]!${NC}"
@@ -5776,7 +5945,10 @@ for p in d.get("peers", []):
             p["use_compression"] = True
         elif comp in ("off", "false", "0"):
             p["use_compression"] = False
-json.dump(d, open(f, "w"), indent=2)
+tmp = f + ".tmp"
+json.dump(d, open(tmp, "w"), indent=2)
+os.chmod(tmp, 0o600)
+os.replace(tmp, f)
 PYEOF
 
     local FINAL_NAME="${NAME:-$CUR_NAME}"
@@ -5840,7 +6012,8 @@ setup_iran_server() {
     prompt_token TOKEN "Enter Secret Auth Token" "$AUTO_TOKEN"
 
     # single source of truth: GRE + frps + panel all happen inside
-    setup_iran_server_noninteractive "$IP_IRAN" "$IP_FOREIGN" "$BIND_PORT" "$TOKEN" "$IRAN_GRE_IP" "$FOREIGN_GRE_IP"
+    local GP; GP=$(gre_default_pair)
+    setup_iran_server_noninteractive "$IP_IRAN" "$IP_FOREIGN" "$BIND_PORT" "$TOKEN" "${GP% *}" "${GP#* }"
 }
 
 # interactive wrapper for cli_add_peer: prompts for one more foreign server.
@@ -5859,7 +6032,8 @@ menu_add_peer() {
     local NEXT_ID SU_FP SU_LG SU_PG
     NEXT_ID=$(peer_next_id 2>/dev/null || echo 2)
     SU_FP=$(gen_random_port)
-    SU_LG="10.1${NEXT_ID}.0.2"; SU_PG="10.1${NEXT_ID}.0.1"
+    SU_LG=$(gre_py free 2>/dev/null); SU_PG=${SU_LG#* }; SU_LG=${SU_LG% *}
+    [[ -n "$SU_LG" ]] || { SU_LG="10.1${NEXT_ID}.0.2"; SU_PG="10.1${NEXT_ID}.0.1"; }
     prompt_port CPORT "Enter FRP Control Port (unique per peer)" "$SU_FP"
     AUTO_TOKEN=$(gen_token32)
     prompt_token TOKEN "Peer token (each peer gets its own)" "$AUTO_TOKEN"
@@ -5929,6 +6103,7 @@ menu_edit_peer() {
 }
 
 setup_foreign_server() {
+    foreign_first_allowed || return 1
     echo -e "\n${YELLOW}====================================================${NC}"
     echo -e "${YELLOW}   STEP 2: CONFIGURING FOREIGN SERVER (GRE + FRPC)  ${NC}"
     echo -e "${YELLOW}====================================================${NC}"
@@ -5996,20 +6171,15 @@ check_status() {
     if ip link show "$TUNNEL_NAME" >/dev/null 2>&1; then
         ip addr show dev "$TUNNEL_NAME"
         echo -e "${GREEN}[OK] Interface ${TUNNEL_NAME} exists and is UP.${NC}"
-    else
+    elif [[ -z "$(hashem_gre_names)" ]]; then
         echo -e "${YELLOW}[*] Interface ${TUNNEL_NAME} not found (may be running in No-GRE Backhaul mode).${NC}"
     fi
 
     # 2. Ping Test
     if ip link show "$TUNNEL_NAME" >/dev/null 2>&1; then
         echo -e "\n${CYAN}[2] GRE Ping Test:${NC}"
-        if ip addr show dev "$TUNNEL_NAME" 2>/dev/null | grep -q "$IRAN_GRE_IP"; then
-            TARGET_PING="$FOREIGN_GRE_IP"
-            echo "Testing ping to Foreign GRE IP ($TARGET_PING)..."
-        else
-            TARGET_PING="$IRAN_GRE_IP"
-            echo "Testing ping to Iran GRE IP ($TARGET_PING)..."
-        fi
+        TARGET_PING=$(watchdog_get_peer_gre)
+        echo "Testing ping to the other end of the tunnel ($TARGET_PING)..."
         ping -c 3 -W 2 "$TARGET_PING" && echo -e "${GREEN}[OK] Ping OK.${NC}" || echo -e "${YELLOW}[!] Remote peer did not answer ping.${NC}"
     fi
 
@@ -6029,8 +6199,34 @@ check_status() {
     elif systemctl is-active --quiet backhaul-client; then
         echo -e "${GREEN}[OK] backhaul-client (Backhaul Client on FOREIGN) is ACTIVE and RUNNING.${NC}"
         systemctl status backhaul-client --no-pager -l
-    else
+    elif [[ "$(peers_other_than 0)" -eq 0 && "$(hubs_joined)" -eq 0 ]]; then
         echo -e "${RED}[!] Neither FRP nor Backhaul service is active.${NC}"
+    fi
+
+    # 4. Every other tunnel: each one on its own, whether or not there is a first
+    if [[ "$(peers_other_than 0)" -gt 0 || "$(hubs_joined)" -gt 0 ]] && command -v python3 >/dev/null 2>&1; then
+        echo -e "\n${CYAN}[4] Tunnels:${NC}"
+        local id name svc gif pub st
+        while IFS='|' read -r id name svc gif pub; do
+            st="${RED}${svc} is not running${NC}"
+            systemctl is-active --quiet "$svc" 2>/dev/null && st="${GREEN}${svc} is running${NC}"
+            if [[ -n "$gif" && "$gif" != "none" ]]; then
+                if ip link show "$gif" >/dev/null 2>&1; then st+=", ${gif} is up"; else st+=", ${RED}${gif} is missing${NC}"; fi
+            fi
+            printf '  %-3s %-16s %-16s ' "$id" "$name" "$pub"
+            echo -e "$st"
+        done < <(python3 - "$PEERS_FILE" "${HUBS_FILE:-${PANEL_CONFIG_DIR}/hubs.json}" <<'PYEOF'
+import json, sys
+for f, key, pub in ((sys.argv[1], "peers", "remote_pub"), (sys.argv[2], "hubs", "iran_pub")):
+    try:
+        recs = json.load(open(f)).get(key, [])
+    except Exception:
+        continue
+    for r in recs:
+        svc = r.get("frps_svc") or r.get("svc") or ("frps-%s" % r.get("id"))
+        print("|".join(str(x or "").replace("|", " ") for x in (r.get("id"), r.get("name"), svc, r.get("gre_if"), r.get(pub))))
+PYEOF
+        )
     fi
 }
 
@@ -6038,7 +6234,7 @@ check_status() {
 restart_all() {
     echo -e "\n${CYAN}[*] Restarting GRE and FRP/Backhaul services (all tunnels)...${NC}"
     local u
-    for u in /etc/systemd/system/gre-t*.service /etc/systemd/system/gre-tunnel.service /etc/systemd/system/frps*.service /etc/systemd/system/frpc.service /etc/systemd/system/backhaul*.service; do
+    for u in /etc/systemd/system/gre-t*.service /etc/systemd/system/gre-h[0-9]*.service /etc/systemd/system/frps*.service /etc/systemd/system/frpc*.service /etc/systemd/system/backhaul*.service; do
         [[ -f "$u" ]] || continue
         systemctl restart "$(basename "$u")" >/dev/null 2>&1 && echo -e "${GREEN}[OK] $(basename "$u") restarted.${NC}"
     done
@@ -6076,27 +6272,14 @@ doctor_diagnostics() {
     local TARGET_IP=""
     local LOCAL_IP=""
 
-    if ip addr show dev "$TUNNEL_NAME" 2>/dev/null | grep -q "$IRAN_GRE_IP"; then
-        ROLE="Iran (Server)"
-        LOCAL_IP="$IRAN_GRE_IP"
-        TARGET_IP="$FOREIGN_GRE_IP"
-    elif ip addr show dev "$TUNNEL_NAME" 2>/dev/null | grep -q "$FOREIGN_GRE_IP"; then
-        ROLE="Foreign (Client)"
-        LOCAL_IP="$FOREIGN_GRE_IP"
-        TARGET_IP="$IRAN_GRE_IP"
-    else
-        local IFACE
-        IFACE=$(ip -o link show type gre 2>/dev/null | awk -F': ' '{print $2}' | cut -d'@' -f1 | grep -v -e '^hpt' -e '^hcg' -e '^hcc' | head -n1)
-        if [[ -n "$IFACE" ]]; then
-            LOCAL_IP=$(ip -o -4 addr show dev "$IFACE" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)
-            if [[ "$LOCAL_IP" =~ \.1$ ]]; then
-                TARGET_IP="${LOCAL_IP%.*}.2"
-                ROLE="Foreign"
-            elif [[ "$LOCAL_IP" =~ \.2$ ]]; then
-                TARGET_IP="${LOCAL_IP%.*}.1"
-                ROLE="Iran"
-            fi
-        fi
+    local IFACE
+    for IFACE in "$TUNNEL_NAME" $(hashem_gre_names); do
+        LOCAL_IP=$(ip -o -4 addr show dev "$IFACE" 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}')
+        [[ -n "$LOCAL_IP" ]] && break
+    done
+    if [[ -n "$LOCAL_IP" ]]; then
+        TARGET_IP=$(gre_other_end "$LOCAL_IP")
+        if [[ -f "${CONFIG_DIR}/frps.toml" || -n "$(compgen -G "${CONFIG_DIR}/frps-*.toml")" || -n "$(compgen -G "${BACKHAUL_CONFIG_DIR}/server*.toml")" ]]; then ROLE="Iran (Server)"; else ROLE="Foreign (Client)"; fi
     fi
 
     echo -e "  ${YELLOW}Role:${NC}        ${ROLE}"
@@ -6355,7 +6538,13 @@ doctor_health_check() {
             report_item "GRE Interface (${TUNNEL_NAME})" "WARN" "Interface exists but no IPv4 assigned"
         fi
     else
-        report_item "GRE Interface (${TUNNEL_NAME})" "WARN" "Interface not found"
+        local OTHER_GRE
+        OTHER_GRE=$(hashem_gre_names | tr '\n' ' ')
+        if [[ -n "$OTHER_GRE" ]]; then
+            report_item "GRE Interface" "PASS" "UP: ${OTHER_GRE}"
+        elif [[ "$(peers_other_than 0)" -eq 0 && "$(hubs_joined)" -eq 0 ]]; then
+            report_item "GRE Interface (${TUNNEL_NAME})" "WARN" "Interface not found"
+        fi
     fi
     
     # 7. GRE Peer Ping Connectivity
@@ -6363,7 +6552,7 @@ doctor_health_check() {
     if [[ -f /etc/frp/frpc.toml ]]; then
         PEER_PING_TARGET=$(awk -F'=' '/serverAddr/{gsub(/[ "]/,"",$2); print $2}' /etc/frp/frpc.toml 2>/dev/null)
     elif [[ -f /etc/frp/frps.toml ]]; then
-        PEER_PING_TARGET="$FOREIGN_GRE_IP"
+        PEER_PING_TARGET=$(watchdog_get_peer_gre)
     fi
     if [[ -n "$PEER_PING_TARGET" ]]; then
         local P_OUT
@@ -6721,6 +6910,19 @@ remove_tunnel_force() {
         pkill -9 -f "${INSTALL_DIR}/backhaul" >/dev/null 2>&1 || true
         pkill -9 -f "backhaul-core/backhaul_premium" >/dev/null 2>&1 || true
 
+        # the clients of the extra Iran hubs this server serves (join-hub):
+        # left enabled, they started at boot with their configs gone
+        local _u
+        for _u in /etc/systemd/system/frpc-h[0-9]*.service /etc/systemd/system/gre-h[0-9]*.service; do
+            [[ -f "$_u" ]] || continue
+            systemctl disable --now "$(basename "$_u")" >/dev/null 2>&1 || true
+            rm -f "$_u"
+        done
+        ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1 | grep -E '^gre-h[0-9]+$' | while read -r _u; do
+            ip link del "$_u" >/dev/null 2>&1 || true
+        done
+        rm -f "${PANEL_CONFIG_DIR}/hubs.json"
+
         # Remove systemd files
         rm -f /etc/systemd/system/frps*.service /etc/systemd/system/frpc.service \
               /etc/systemd/system/backhaul*.service /etc/systemd/system/${TUNNEL_NAME}.service \
@@ -6748,7 +6950,7 @@ remove_tunnel_force() {
         # Remove configs
         rm -rf "$CONFIG_DIR" "$BACKHAUL_CONFIG_DIR" "$BACKHAUL_LEGACY_DIR"
         rm -f /usr/local/bin/hashem-backhaul.sh
-        rm -f "$PEERS_FILE"
+        rm -f "$PEERS_FILE" "${PEERS_FILE}.bak"
         tunnel_link_forget all
         hashem_ufw_release
         reserve_service_ports
@@ -6762,12 +6964,19 @@ peers_other_than() {
     grep -o '"id": *[0-9]*' "$PEERS_FILE" 2>/dev/null | grep -o '[0-9]*$' | grep -cvx "${1:-0}"
 }
 
+# hubs_joined: how many extra Iran hubs this foreign server serves (join-hub).
+hubs_joined() {
+    [[ -f "${HUBS_FILE:-${PANEL_CONFIG_DIR}/hubs.json}" ]] || { echo 0; return; }
+    grep -o '"id": *[0-9]*' "${HUBS_FILE:-${PANEL_CONFIG_DIR}/hubs.json}" 2>/dev/null | grep -c .
+}
+
 # remove_base_tunnel: the first tunnel only (gre-tunnel, frps/frpc or the base
 # Backhaul unit, and their configs). The other tunnels' units, interfaces and
-# configs stay, and so do the rules every tunnel shares (MSS clamp, pools,
-# limits). With no other tunnel left this is remove_tunnel_force.
+# configs stay (a hub's peers, or the other Iran hubs of a foreign server),
+# and so do the rules every tunnel shares (MSS clamp, pools, limits). With no
+# other tunnel left this is remove_tunnel_force.
 remove_base_tunnel() {
-    if [[ "$(peers_other_than "${1:-0}")" -eq 0 ]]; then
+    if [[ "$(peers_other_than "${1:-0}")" -eq 0 && "$(hubs_joined)" -eq 0 ]]; then
         remove_tunnel_force
         return
     fi
@@ -6776,6 +6985,7 @@ remove_base_tunnel() {
     rm -f "${PANEL_CONFIG_DIR}/first_tunnel.json" 2>/dev/null
     frps_wss_front_remove ""
     backhaul_udp_remove backhaul-server
+    backhaul_udp_remove backhaul-client
     for u in frps frpc backhaul-server backhaul-client backhaul "$TUNNEL_NAME"; do
         systemctl disable --now "${u}.service" >/dev/null 2>&1 || true
         rm -f "$d/${u}.service"
@@ -6785,7 +6995,8 @@ remove_base_tunnel() {
     ip link del "$(gre6_sit_name "$TUNNEL_NAME")" >/dev/null 2>&1 || true
     rm -f "${CONFIG_DIR}/frps.toml" "${CONFIG_DIR}/frpc.toml" \
           "${BACKHAUL_CONFIG_DIR}/config.toml" "${BACKHAUL_CONFIG_DIR}/server.toml" "${BACKHAUL_CONFIG_DIR}/client.toml" \
-          "${PANEL_CONFIG_DIR}/server.toml" "${PANEL_CONFIG_DIR}/client.toml"
+          "${PANEL_CONFIG_DIR}/server.toml" "${PANEL_CONFIG_DIR}/client.toml" \
+          "${CONFIG_DIR}/dial.env" "${CONFIG_DIR}/dial.streak" "${CONFIG_DIR}/dial.hold" # the first tunnel's route
     hashem_ufw_release
     reserve_service_ports
     echo -e "${GREEN}[OK] First tunnel removed. The other tunnels are untouched.${NC}"
@@ -8347,7 +8558,7 @@ init_watchdog_json() {
   "last_restart_date": "",
   "tg_bot_token": "",
   "tg_chat_id": "",
-  "tg_route": "direct",
+  "tg_route": "auto",
   "tg_tunnel_port": 0,
   "backup_every_hours": 0,
   "backup_daily_at": "",
@@ -8366,18 +8577,7 @@ watchdog_get_peer_gre() {
         local INNER
         INNER=$(ip -4 addr show dev "$TUNNEL_NAME" 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n1)
         if [[ -n "$INNER" ]]; then
-            if [[ "$INNER" == "$IRAN_GRE_IP" ]]; then
-                PEER="$FOREIGN_GRE_IP"
-            elif [[ "$INNER" == "$FOREIGN_GRE_IP" ]]; then
-                PEER="$IRAN_GRE_IP"
-            else
-                IFS=. read -r a b c d <<< "$INNER"
-                if (( d % 2 == 0 )); then
-                    PEER="$a.$b.$c.$((d - 1))"
-                else
-                    PEER="$a.$b.$c.$((d + 1))"
-                fi
-            fi
+            PEER=$(gre_other_end "$INNER")
         fi
     fi
     if [[ -z "$PEER" && -f "$PEERS_FILE" ]] && command -v python3 >/dev/null 2>&1; then
@@ -8459,7 +8659,8 @@ watchdog_check() {
     else
         if systemctl list-units --type=service 2>/dev/null | grep -q 'frps'; then
             FRP_NAME="frps"
-            FRP_OK=1
+            # list-units also lists failed units: only a running one is "ok"
+            systemctl list-units --type=service --state=active --plain --no-legend 'frps*' 2>/dev/null | grep -q . && FRP_OK=1
         fi
     fi
 
@@ -8542,6 +8743,32 @@ except Exception:
         DETAIL=$(IFS="; "; echo "${ERR_PARTS[*]}")
     fi
 
+    # IPv6 GRE Forward links: a tunnel carried by one counts as up when its
+    # link answers (its own carrier is expected to be down then), and a link
+    # that does not answer makes the status down.
+    local G6L G6BAD=() G6MAIN=""
+    while read -r G6L; do
+        [[ "$G6L" == G6\ * ]] || continue
+        local G6ID G6T G6U G6P
+        G6ID=$(sed -n 's/.* id=\([0-9]*\).*/\1/p' <<<"$G6L")
+        G6T=$(sed -n 's/.* tunnel=\([0-9]*\).*/\1/p' <<<"$G6L")
+        G6U=$(sed -n 's/.* unit=\([a-z]*\).*/\1/p' <<<"$G6L")
+        G6P=$(sed -n 's/.* ping=\([a-z]*\).*/\1/p' <<<"$G6L")
+        if [[ "$G6U" == active && "$G6P" == ok ]]; then
+            [[ "$G6T" == 1 ]] && G6MAIN="$G6ID"
+        else
+            G6BAD+=("IPv6 GRE Forward link $G6ID: service $G6U, ping $G6P")
+        fi
+    done < <(g6fwd_watch)
+    if [[ -n "$G6MAIN" && "$STATUS" != up ]]; then
+        STATUS="up"
+        DETAIL="carried by IPv6 GRE Forward link $G6MAIN (ping OK); its own carrier: ${DETAIL:-down}"
+    fi
+    if (( ${#G6BAD[@]} )); then
+        STATUS="down"
+        DETAIL="${DETAIL:+$DETAIL; }$(IFS="; "; echo "${G6BAD[*]}")"
+    fi
+
     echo "WATCHDOG status=$STATUS fails=$FAILS detail=$DETAIL"
     return 0
 }
@@ -8562,31 +8789,50 @@ tg_tunnel_host() {
     echo "${best:-127.0.0.1}"
 }
 
+# tg_bridge_ports: the panel's loopback bridges to its tunnels (17080 + the
+# tunnel's number; tunnel_egress.go), the ones that listen now.
+tg_bridge_ports() {
+    ss -H -ltn 2>/dev/null | awk '{print $4}' | sed -n 's/^127\.0\.0\.1:\(17\(0[89]\|1[0-9]\|2[0-7]\)[0-9]\|17280\)$/\1/p' | sort -n | head -n 4
+}
+
+# watchdog_send TEXT: one Telegram bot for the panel and the watchdog. The
+# message goes to every account paired with the bot (telegram_bot.json) that
+# did not mute alerts, and to the extra chat (tg_chat_id) when one is set.
 watchdog_send() {
     local TEXT="$1"
     [[ -z "$TEXT" ]] && return 1
     init_watchdog_json
 
-    local CFG
-    CFG=$(python3 -c '
-import json
+    local CFG BOT=0
+    pro_ok telegram_bot "Telegram bot" >/dev/null 2>&1 && BOT=1
+    CFG=$(BOT="$BOT" BOT_FILE="$(dirname "$WATCHDOG_FILE")/telegram_bot.json" python3 -c '
+import json, os
 try:
     with open("'"$WATCHDOG_FILE"'") as f:
         d = json.load(f)
-        tok = d.get("tg_bot_token", "").strip()
-        cid = str(d.get("tg_chat_id", "")).strip()
-        route = d.get("tg_route", "direct").strip()
-        port = str(d.get("tg_tunnel_port", 0)).strip()
-        print(f"{tok}\t{cid}\t{route}\t{port}")
 except Exception:
-    pass
+    d = {}
+try:
+    with open(os.environ["BOT_FILE"]) as f:
+        b = json.load(f)
+except Exception:
+    b = {}
+tok = str(d.get("tg_bot_token") or "").strip() or str(b.get("token") or "").strip()
+ids = []
+for cid in [d.get("tg_chat_id")] + ([u.get("id") for u in b.get("users") or [] if not u.get("mute")] if os.environ["BOT"] == "1" and b.get("enabled") else []):
+    cid = str(cid or "").strip()
+    if cid and cid not in ids:
+        ids.append(cid)
+route = str(d.get("tg_route") or "auto").strip()
+port = str(d.get("tg_tunnel_port") or 0)
+print("|".join([tok or "-", ",".join(ids) or "-", route, port]))
 ' 2>/dev/null)
 
-    local TG_TOKEN TG_CHAT_ID TG_ROUTE TG_PORT
-    IFS=$'\t' read -r TG_TOKEN TG_CHAT_ID TG_ROUTE TG_PORT <<< "$CFG"
+    local TG_TOKEN TG_CHATS TG_ROUTE TG_PORT
+    IFS='|' read -r TG_TOKEN TG_CHATS TG_ROUTE TG_PORT <<< "$CFG"
 
-    if [[ -z "$TG_TOKEN" || -z "$TG_CHAT_ID" ]]; then
-        echo -e "${YELLOW}[!] Telegram bot token or chat ID not configured in ${WATCHDOG_FILE}.${NC}" >&2
+    if [[ -z "$TG_TOKEN" || "$TG_TOKEN" == "-" || -z "$TG_CHATS" || "$TG_CHATS" == "-" ]]; then
+        echo -e "${YELLOW}[!] Telegram is not set up: set a bot token and pair an account (panel: Settings, Telegram bot), or set a chat ID in ${WATCHDOG_FILE}.${NC}" >&2
         return 1
     fi
 
@@ -8594,35 +8840,53 @@ except Exception:
     HOST="$(hostname 2>/dev/null || echo 'server')"
     local FULL_MSG="[Hashem ${HOST}] ${TEXT}"
 
-    # no -f: for a 4xx Telegram's reason ("Unauthorized", "chat not found") is in the body
-    local CURL_ARGS=(-sS)
+    # the ways to Telegram, in order ("direct" or a SOCKS5 port on this server)
+    local -a WAYS=(direct)
+    local p
     if [[ "$TG_ROUTE" == "tunnel" ]]; then
         if [[ -z "$TG_PORT" || "$TG_PORT" -le 0 ]]; then
             echo -e "${RED}[!] Telegram route is set to tunnel but tunnel port is not configured.${NC}" >&2
             return 1
         fi
-        CURL_ARGS+=(--max-time 20 --socks5-hostname "$(tg_tunnel_host "$TG_PORT"):${TG_PORT}")
-    else
-        CURL_ARGS+=(--max-time 15)
+        WAYS=("$TG_PORT" direct)   # the tunnel may be the one that is down
+    elif [[ "$TG_ROUTE" != "direct" ]]; then
+        for p in $(tg_bridge_ports); do WAYS+=("$p"); done
     fi
 
-    local CURL_OUT
-    CURL_OUT=$(curl "${CURL_ARGS[@]}" -d "chat_id=${TG_CHAT_ID}" --data-urlencode "text=${FULL_MSG}" "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" 2>&1)
-    local RET=$?
+    local CHAT WAY CURL_OUT RET SENT=0 LAST_OUT="" LAST_RET=0
+    local -a CURL_ARGS CHATS
+    IFS=',' read -r -a CHATS <<< "$TG_CHATS"
+    for CHAT in "${CHATS[@]}"; do
+        for WAY in "${WAYS[@]}"; do
+            # no -f: for a 4xx Telegram's reason ("Unauthorized", "chat not found") is in the body
+            CURL_ARGS=(-sS --connect-timeout 7 --max-time 15)
+            [[ "$WAY" != "direct" ]] && CURL_ARGS=(-sS --max-time 20 --socks5-hostname "$(tg_tunnel_host "$WAY"):${WAY}")
+            CURL_OUT=$(curl "${CURL_ARGS[@]}" -d "chat_id=${CHAT}" --data-urlencode "text=${FULL_MSG}" "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" 2>&1)
+            RET=$?
+            if [[ $RET -eq 0 ]] && grep -Eq '"ok" *: *(true|false)' <<<"$CURL_OUT"; then
+                WAYS=("$WAY")   # Telegram answered: the other chats go the same way
+                break
+            fi
+        done
+        if [[ $RET -eq 0 ]] && grep -Eq '"ok" *: *true' <<<"$CURL_OUT"; then
+            SENT=$((SENT + 1))
+        else
+            LAST_OUT="$CURL_OUT"; LAST_RET=$RET
+            [[ $RET -ne 0 ]] && break   # not reached: it will not be for the others either
+        fi
+    done
+    [[ $SENT -gt 0 ]] && return 0
 
-    if [[ $RET -ne 0 ]]; then
+    if [[ $LAST_RET -ne 0 ]]; then
         local REDACTED_ERR
-        REDACTED_ERR=$(echo "$CURL_OUT" | sed "s/${TG_TOKEN}/[REDACTED]/g")
+        REDACTED_ERR=$(echo "$LAST_OUT" | sed "s/${TG_TOKEN}/[REDACTED]/g")
         echo -e "${RED}[!] Telegram send failed: ${REDACTED_ERR}${NC}" >&2
         return 1
     fi
-    if ! grep -Eq '"ok" *: *true' <<<"$CURL_OUT"; then
-        local WHY
-        WHY=$(sed -n 's/.*"description" *: *"\([^"]*\)".*/\1/p' <<<"$CURL_OUT" | head -n1)
-        echo -e "${RED}[!] Telegram said: ${WHY:-$CURL_OUT}${NC}" >&2
-        return 1
-    fi
-    return 0
+    local WHY
+    WHY=$(sed -n 's/.*"description" *: *"\([^"]*\)".*/\1/p' <<<"$LAST_OUT" | head -n1)
+    echo -e "${RED}[!] Telegram said: ${WHY:-$LAST_OUT}${NC}" >&2
+    return 1
 }
 
 watchdog_test() {
@@ -8679,7 +8943,16 @@ restart_all_lite() {
     # do not recover broken client routes by restarting; restarting frps severs all
     # active client/user sessions across ALL other healthy connected spokes simultaneously.
     # Only restart GRE tunnel interfaces on the hub.
-    if [[ -f "${CONFIG_DIR:-/etc/frp}/frps.toml" ]] || systemctl list-unit-files 2>/dev/null | grep -q "^frps\.service"; then
+    # an Iran hub: any relay unit (frps, frps-N, backhaul-server, backhaul-server-N).
+    # Only frps.toml was looked at, so a hub whose first tunnel was removed or
+    # whose tunnels are all Backhaul was taken for a foreign server and nothing
+    # was restarted.
+    local hub=0
+    [[ -f "${CONFIG_DIR:-/etc/frp}/frps.toml" ]] && hub=1
+    for u in "$dir"/frps.service "$dir"/frps-[0-9]*.service "$dir"/backhaul-server.service "$dir"/backhaul-server-[0-9]*.service; do
+        [[ -f "$u" ]] && hub=1
+    done
+    if (( hub )); then
         for u in "$dir"/gre-t*.service; do   # gre-tunnel.service too: listing it again restarted it twice
             [[ -f "$u" ]] || continue
             ifc=$(basename "$u" .service)
@@ -8690,9 +8963,28 @@ restart_all_lite() {
             systemctl restart "${ifc}.service" >/dev/null 2>&1
         done
         if (( broken )); then
+            # a relay that is not running (failed, or stopped after a crash):
+            # "is-failed" alone left a stopped one down for good
+            # (an engine switch of the first tunnel stops the old engine and
+            # leaves it enabled: frps and backhaul-server are never both
+            # started, and a stopped one is left alone while the other runs)
+            local base_on=""
+            for u in frps backhaul-server; do
+                systemctl is-active --quiet "$u" 2>/dev/null && base_on="$u"
+            done
             for u in "$dir"/frps*.service "$dir"/backhaul-server*.service; do
                 [[ -f "$u" ]] || continue
-                systemctl is-failed --quiet "$(basename "$u")" 2>/dev/null && systemctl restart "$(basename "$u")" >/dev/null 2>&1
+                u=$(basename "$u" .service)
+                if systemctl is-failed --quiet "$u.service" 2>/dev/null; then
+                    [[ -n "$base_on" && "$base_on" != "$u" && ( "$u" == frps || "$u" == backhaul-server ) ]] && continue
+                    systemctl restart "$u.service" >/dev/null 2>&1
+                    continue
+                fi
+                [[ "$u" == frps-wss* ]] && continue  # a WSS front: only when it failed
+                systemctl is-active --quiet "$u.service" 2>/dev/null && continue
+                systemctl is-enabled --quiet "$u.service" 2>/dev/null || continue
+                [[ ( "$u" == frps || "$u" == backhaul-server ) && -n "$base_on" ]] && continue
+                systemctl restart "$u.service" >/dev/null 2>&1
             done
         fi
         return 0
@@ -8711,8 +9003,34 @@ restart_all_lite() {
     for u in "${list[@]}"; do
         systemctl restart "$u" >/dev/null 2>&1
     done
+    # the other Iran hubs this server serves (join-hub): their GRE interface
+    # when it does not work, their client when it is not running. They were
+    # never restarted, so a foreign server lost its second hub for good.
+    if (( broken )); then
+        for u in "$dir"/gre-h[0-9]*.service; do
+            [[ -f "$u" ]] || continue
+            ifc=$(basename "$u" .service)
+            gre_if_healthy "$ifc" || systemctl restart "${ifc}.service" >/dev/null 2>&1
+        done
+        for u in "$dir"/frpc-h[0-9]*.service "$dir"/backhaul-client-h[0-9]*.service; do
+            [[ -f "$u" ]] || continue
+            systemctl is-active --quiet "$(basename "$u")" 2>/dev/null || systemctl restart "$(basename "$u")" >/dev/null 2>&1
+        done
+    fi
 }
 
+
+# watchdog_panel_watches: 0 while the panel watches the tunnels itself. It
+# rewrites watchdog_panel.json at least every 30 s while it does.
+watchdog_panel_watches() {
+    local f="${PANEL_CONFIG_DIR}/watchdog_panel.json" at now
+    [[ -f "$f" ]] || return 1
+    systemctl is-active --quiet gre-panel 2>/dev/null || return 1
+    at=$(sed -n 's/^[[:space:]]*"at":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" 2>/dev/null | head -n1)
+    [[ "$at" =~ ^[0-9]+$ ]] || return 1
+    now=$(date +%s)
+    (( now - at <= 150 ))
+}
 
 watchdog_tick() {
     local LOCKFILE="/var/lock/hashem-watchdog.lock"
@@ -8764,6 +9082,12 @@ except Exception as e:
     local DO_RESTART_SCHED="False"
     read -r IS_ENABLED DO_BACKUP DO_RESTART_SCHED <<< "$TICK_ACTION"
 
+    if [[ "$IS_ENABLED" == "True" || "$IS_ENABLED" == "true" ]] && watchdog_panel_watches; then
+        # the panel watches every tunnel of this Iran server itself (alerts
+        # and restarts per tunnel): checking only the first one here too would
+        # send a second, vaguer message
+        IS_ENABLED="panel"
+    fi
     if [[ "$IS_ENABLED" == "True" || "$IS_ENABLED" == "true" ]]; then
         local CHECK_OUT
         CHECK_OUT=$(watchdog_check)
@@ -9160,7 +9484,7 @@ try:
     else:
         masked = "(not configured)"
     cid = str(d.get("tg_chat_id", "")) or "(not configured)"
-    route = d.get("tg_route", "direct")
+    route = d.get("tg_route", "auto")
     port = str(d.get("tg_tunnel_port", 0))
     fails = str(d.get("consec_fails", 0))
     thresh = str(d.get("fail_threshold", 2))
@@ -9326,17 +9650,21 @@ except Exception as e:
                 ;;
             4)
                 echo -e "\n${CYAN}── Telegram Delivery Route ──${NC}"
-                echo "  1) Direct (curl direct to Telegram API)"
+                echo "  1) Direct only"
                 echo "  2) Via Tunnel (SOCKS5 through tunnel port)"
-                read -p "Choose route [1-2]: " ROUTE_CHOICE
-                if [[ "$ROUTE_CHOICE" == "1" ]]; then
+                echo "  3) Automatic (direct, then through this server's tunnels)"
+                read -p "Choose route [1-3]: " ROUTE_CHOICE
+                if [[ "$ROUTE_CHOICE" == "1" || "$ROUTE_CHOICE" == "3" ]]; then
+                    local ROUTE_NAME=direct
+                    [[ "$ROUTE_CHOICE" == "3" ]] && ROUTE_NAME=auto
                     python3 -c '
 import json
 path = "'"$WATCHDOG_FILE"'"
 try:
     with open(path) as f:
         d = json.load(f)
-    d["tg_route"] = "direct"
+    d["tg_route"] = "'"$ROUTE_NAME"'"
+    d["tg_one_bot"] = True
     with open(path + ".tmp", "w") as f:
         json.dump(d, f, indent=2)
     import os
@@ -9345,7 +9673,7 @@ try:
 except Exception:
     pass
 ' 2>/dev/null
-                    echo -e "${GREEN}[OK] Route set to Direct.${NC}"
+                    echo -e "${GREEN}[OK] Route set to ${ROUTE_NAME}.${NC}"
                 elif [[ "$ROUTE_CHOICE" == "2" ]]; then
                     local PORTS=()
                     mapfile -t PORTS < <(find_live_proxy_ports)
@@ -10182,7 +10510,8 @@ setup_backhaul_iran_interactive() {
     prompt_backhaul_udp "$TRANSPORT"
     prompt_backhaul_ports PORTS
     if [[ "$use_gre" == "yes" ]]; then
-        setup_gre_backhaul_iran_server_noninteractive "$LOCAL_PUB" "$REMOTE_PUB" "$PORT" "$TOKEN" "$IRAN_GRE_IP" "$FOREIGN_GRE_IP" "$TRANSPORT" "$PORTS"
+        local GP; GP=$(gre_default_pair)
+        setup_gre_backhaul_iran_server_noninteractive "$LOCAL_PUB" "$REMOTE_PUB" "$PORT" "$TOKEN" "${GP% *}" "${GP#* }" "$TRANSPORT" "$PORTS"
     else
         setup_backhaul_iran_server_noninteractive "$LOCAL_PUB" "$REMOTE_PUB" "$PORT" "$TOKEN" "$TRANSPORT" "$PORTS"
     fi
@@ -10243,17 +10572,21 @@ ui_status_refresh() {
     UI_STATUS_AT=$now
     UI_ROLE="Not set up"
     if [[ -f "${CONFIG_DIR}/frps.toml" || -f "${CONFIG_DIR}/frps.ini" || -f /etc/backhaul/config.toml || -f /etc/backhaul/server.toml ]] \
-        || [[ -f /etc/systemd/system/hashem-bagher.service ]]; then
+        || [[ -f /etc/systemd/system/hashem-bagher.service ]] || [[ "$(peers_other_than 0)" -gt 0 ]]; then
         UI_ROLE="Iran server"
-    elif [[ -f "${CONFIG_DIR}/frpc.toml" || -f "${CONFIG_DIR}/frpc.ini" || -f /etc/backhaul/client.toml ]]; then
+    elif [[ "$(hubs_joined)" -gt 0 ]] || [[ -f "${CONFIG_DIR}/frpc.toml" || -f "${CONFIG_DIR}/frpc.ini" || -f /etc/backhaul/client.toml ]]; then
         UI_ROLE="Foreign server"
     fi
     UI_TUN="${DIM}none${NC}"
-    if tunnel_present 2>/dev/null; then
+    if tunnel_present 2>/dev/null || [[ "$(peers_other_than 0)" -gt 0 || "$(hubs_joined)" -gt 0 ]]; then
         local up=0 u
         for u in frps frpc backhaul-server backhaul-client gre-tunnel; do
             timeout 3 systemctl is-active --quiet "$u" 2>/dev/null && { up=1; break; }
         done
+        # no first tunnel: any of the others
+        if (( ! up )); then
+            [[ -n "$(timeout 3 systemctl list-units --type=service --state=active --plain --no-legend 'frps-[0-9]*' 'frpc-h[0-9]*' 'backhaul-server-[0-9]*' 'backhaul-client-h[0-9]*' 2>/dev/null)" ]] && up=1
+        fi
         if (( up )); then UI_TUN="${GREEN}up${NC}"; else UI_TUN="${RED}down${NC}"; fi
     fi
     UI_PANEL="${RED}stopped${NC}"
@@ -10497,11 +10830,16 @@ show_iran_bundle() {
     TOKEN=$(awk -F'=' '/auth\.token/{gsub(/[ "]/,"",$2); print $2}' "${CONFIG_DIR}/frps.toml" 2>/dev/null)
     if [[ -n "$IP_IRAN" && -n "$BIND_PORT" && -n "$TOKEN" ]]; then
         echo -e "\n${GREEN}Bundle for a foreign server:${NC}"
-        echo -e "${CYAN}$(bundle_make "$IP_IRAN" "$BIND_PORT" "$IRAN_GRE_IP" "$FOREIGN_GRE_IP" "$TOKEN")${NC}"
+        local GP; GP=$(gre_default_pair) # the tunnel's own pair
+        echo -e "${CYAN}$(bundle_make "$IP_IRAN" "$BIND_PORT" "${GP% *}" "${GP#* }" "$TOKEN")${NC}"
     elif [[ -f /etc/backhaul/config.toml || -f /etc/backhaul/server.toml ]]; then
         backhaul_show_bundle
     else
-        echo -e "${YELLOW}No Iran-side tunnel here, so there is no bundle to show.${NC}"
+        if [[ "$(peers_other_than 0)" -gt 0 ]]; then
+            echo -e "${YELLOW}Each tunnel has its own bundle: hashem peer-token --id N${NC}"
+        else
+            echo -e "${YELLOW}No Iran-side tunnel here, so there is no bundle to show.${NC}"
+        fi
     fi
 }
 
@@ -10520,7 +10858,9 @@ menu_tunnel() {
             "6|Carrier|Direct GRE, FOU (UDP) or WSS (TLS) under the tunnel." \
             "7|Route to Iran|Foreign side: dial the Iran server over GRE, its public IP, or auto." \
             "8|Restart tunnel services|GRE, FRP and Backhaul; the panel keeps running." \
-            "9|Tear down all tunnels|Removes every tunnel on this server; the panel stays."
+            "9|Tear down all tunnels|Removes every tunnel on this server; the panel stays." \
+            "-|IPv6" \
+            "10|IPv6 GRE Forward|Ports over GRE on IPv6 when IPv4 between the servers carries no data (Pro)."
         case "$c" in
             1) ui_run "Tunnel status" check_status ;;
             2) ui_run "Peers and bundle" show_iran_bundle ;;
@@ -10531,6 +10871,36 @@ menu_tunnel() {
             7) ui_run "Route to Iran" menu_dial_route ;;
             8) ui_run "Restart tunnel services" restart_all ;;
             9) ui_run "Tear down all tunnels" remove_tunnel ;;
+            10) menu_g6fwd ;;
+            0) return 0 ;;
+        esac
+    done
+}
+
+# ------------------------------------------------------ IPv6 GRE Forward ----
+menu_g6fwd() {
+    local c B ID
+    while true; do
+        ui_menu c "IPv6 GRE Forward" "$(cli_g6fwd status 2>&1)" \
+            "1|Status|Links, their services and ports; a manual pdtun tunnel is shown, never changed." \
+            "2|Import a bundle|Foreign server: paste the hg6_ bundle the Iran panel made." \
+            "3|Start a link|Iran server: check both servers and bring the link up on both." \
+            "4|Stop a link|This server only; stop it on the other server too." \
+            "-|New links: the panel's Setup, engine IPv6 GRE, on the Iran server (Hashem Pro)."
+        case "$c" in
+            1) ui_run "IPv6 GRE Forward" cli_g6fwd status ;;
+            2)
+                ui_page "IPv6 GRE Forward: import a bundle"
+                ui_ask B "Bundle (hg6_...)"
+                [[ -z "$B" ]] && { ui_pause; continue; }
+                ui_run "Import the bundle" cli_g6fwd import "$B"
+                ;;
+            3|4)
+                ui_page "IPv6 GRE Forward"
+                ui_ask ID "Link number"
+                [[ "$ID" =~ ^[0-9]+$ ]] || { ui_pause; continue; }
+                if [[ "$c" == 3 ]]; then ui_run "Start link $ID" cli_g6fwd start "$ID"; else ui_run "Stop link $ID" cli_g6fwd stop "$ID"; fi
+                ;;
             0) return 0 ;;
         esac
     done
@@ -10686,7 +11056,7 @@ menu_cluster() {
                 ui_page "Members"
                 ui_ask a "Pool port"
                 [[ "$a" =~ ^[0-9]+$ ]] || { ui_pause; continue; }
-                ui_ask b "Tunnel id (0 = main tunnel, N = peer N)"
+                ui_ask b "Tunnel id (0 = the tunnel made in Setup, N = peer N)"
                 [[ "$b" =~ ^[0-9]+$ ]] || { ui_pause; continue; }
                 ui_menu m "Member $b of pool $a" "" \
                     "1|Add|The tunnel serves this pool." \
@@ -11199,6 +11569,7 @@ Usage:
   hashem optimize | restore | tune-status
   hashem carrier [status|mode auto|direct|fou:P|wss:P|set direct|fou:P|wss:P|next] # multi-carrier failover
   hashem ssh-fwd [status|enable|disable|gen-key|clear-dnat] # SSH port forward carrier
+  hashem g6fwd [status | check | import hg6_... | start ID | stop ID]   # IPv6 GRE Forward: ports over GRE on IPv6 when IPv4 carries no data
   hashem dial [status|auto|gre|public]         # foreign side: reach the Iran hub over GRE, its public IP, or auto (GRE if it works)
   hashem perf status|apply|reset|enc on|off|comp on|off|tcpmux on|off|autopool on|off
   hashem perf proxy-protocol off|v1|v2 | bandwidth MB | health-check on|off | backhaul-pool N
@@ -11226,7 +11597,7 @@ EOF
 
 
 cli_setup_iran() {
-    local LOCAL_PUB="" REMOTE_PUB="" FRP_PORT="" LOCAL_GRE="$IRAN_GRE_IP" PEER_GRE="$FOREIGN_GRE_IP" TOKEN="" FORCE=0 PORTS="" FRP_TRANSPORT="tcp"
+    local LOCAL_PUB="" REMOTE_PUB="" FRP_PORT="" LOCAL_GRE="" PEER_GRE="" GP="" TOKEN="" FORCE=0 PORTS="" FRP_TRANSPORT="tcp"
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --local-pub) LOCAL_PUB="$2"; shift 2 ;;
@@ -11245,6 +11616,8 @@ cli_setup_iran() {
     LOCAL_PUB=${LOCAL_PUB:-$(ip route get 1.1.1.1 2>/dev/null | awk '/src/ {for (i=1; i<=NF; i++) if ($i=="src") {print $(i+1); exit}}')}
     [[ -z "$LOCAL_PUB" ]] && LOCAL_PUB=$(curl -4 -sSL --max-time 5 https://api.ipify.org 2>/dev/null)
     FRP_PORT=${FRP_PORT:-$(gen_random_port)}
+    [[ -n "$LOCAL_GRE" ]] || { GP=$(gre_default_pair); LOCAL_GRE=${GP% *}; PEER_GRE=${PEER_GRE:-${GP#* }}; }
+    PEER_GRE=${PEER_GRE:-$(gre_other_end "$LOCAL_GRE")}
     validate_setup_common "$LOCAL_PUB" "$REMOTE_PUB" "$FRP_PORT" "$LOCAL_GRE" || return 1
     is_valid_ip "$PEER_GRE" || { echo -e "${RED}[!] Invalid peer GRE IP: '$PEER_GRE'${NC}"; return 1; }
     if [[ -z "$TOKEN" ]]; then
@@ -11255,7 +11628,17 @@ cli_setup_iran() {
         echo -e "${RED}[!] Tunnel already exists — pass --force to overwrite.${NC}"
         return 1
     fi
+    gre_pair_ok "$LOCAL_GRE" "$PEER_GRE" "$TUNNEL_NAME" || return 1
     setup_iran_server_noninteractive "$LOCAL_PUB" "$REMOTE_PUB" "$FRP_PORT" "$TOKEN" "$LOCAL_GRE" "$PEER_GRE" "$PORTS" "$FRP_TRANSPORT"
+}
+
+# foreign_first_allowed: Setup on a foreign server that still serves other Iran
+# hubs but no first one any more makes one more hub, as join-hub does.
+foreign_first_allowed() {
+    [[ "$(hubs_joined)" -eq 0 ]] && return 0
+    systemctl is-enabled --quiet frpc 2>/dev/null && return 0
+    systemctl is-enabled --quiet backhaul-client 2>/dev/null && return 0
+    pro_ok cluster "Serving several Iran hubs"
 }
 
 cli_setup_foreign() {
@@ -11286,6 +11669,7 @@ cli_setup_foreign() {
             *) echo -e "${RED}[!] Unknown flag: $1${NC}"; usage_cli; return 1 ;;
         esac
     done
+    foreign_first_allowed || return 1
     if [[ -n "$BUNDLE" ]]; then
         bundle_parse "$BUNDLE" || { echo -e "${RED}[!] Bad --bundle (want hsh1_<IRAN_PUB>_<PORT>_<IRAN_GRE>_<FOREIGN_GRE>_<TOKEN>[_<PORTS>]).${NC}"; return 1; }
         # Backhaul bundles go to their own setup. "$@" is empty here (the
@@ -11352,6 +11736,7 @@ cli_setup_foreign() {
         echo -e "${RED}[!] Tunnel already exists — pass --force to overwrite.${NC}"
         return 1
     fi
+    gre_pair_ok "$LOCAL_GRE" "$PEER_GRE" "$TUNNEL_NAME" || return 1
     setup_foreign_server_noninteractive "$LOCAL_PUB" "$REMOTE_PUB" "$FRP_PORT" "$TOKEN" "$LOCAL_GRE" "$PEER_GRE" "$CLEANED" "$RELAY_IP" "$PROXY_PROTOCOL" "$FRP_TRANSPORT" "$FRP_ENCRYPTION" "$FRP_COMPRESSION"
 }
 
@@ -11405,6 +11790,7 @@ cli_setup_backhaul_foreign() {
             *) echo -e "${RED}[!] Unknown flag: $1${NC}"; return 1 ;;
         esac
     done
+    foreign_first_allowed || return 1
     if [[ -n "$BUNDLE" ]]; then
         bundle_parse "$BUNDLE" || { echo -e "${RED}[!] Bad bundle: $BUNDLE${NC}"; return 1; }
         REMOTE_PUB=$B_IRAN_PUB
@@ -11426,7 +11812,7 @@ cli_setup_backhaul_foreign() {
 }
 
 cli_setup_gre_backhaul_iran() {
-    local LOCAL_PUB="" REMOTE_PUB="" PORT="" LOCAL_GRE="$IRAN_GRE_IP" PEER_GRE="$FOREIGN_GRE_IP" TRANSPORT="tcpmux" TOKEN="" PORTS="" FORCE=0
+    local LOCAL_PUB="" REMOTE_PUB="" PORT="" LOCAL_GRE="" PEER_GRE="" GP="" TRANSPORT="tcpmux" TOKEN="" PORTS="" FORCE=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --local-pub) LOCAL_PUB="$2"; shift 2 ;;
@@ -11447,6 +11833,8 @@ cli_setup_gre_backhaul_iran() {
     LOCAL_PUB=${LOCAL_PUB:-$(ip route get 1.1.1.1 2>/dev/null | awk '/src/ {for (i=1; i<=NF; i++) if ($i=="src") {print $(i+1); exit}}')}
     [[ -z "$LOCAL_PUB" ]] && LOCAL_PUB=$(curl -4 -sSL --max-time 5 https://api.ipify.org 2>/dev/null)
     PORT=${PORT:-$(gen_random_port)}
+    [[ -n "$LOCAL_GRE" ]] || { GP=$(gre_default_pair); LOCAL_GRE=${GP% *}; PEER_GRE=${PEER_GRE:-${GP#* }}; }
+    PEER_GRE=${PEER_GRE:-$(gre_other_end "$LOCAL_GRE")}
     validate_setup_common "$LOCAL_PUB" "$REMOTE_PUB" "$PORT" "$LOCAL_GRE" || return 1
     is_valid_ip "$PEER_GRE" || { echo -e "${RED}[!] Invalid peer GRE IP: '$PEER_GRE'${NC}"; return 1; }
     if [[ -z "$TOKEN" ]]; then
@@ -11457,6 +11845,7 @@ cli_setup_gre_backhaul_iran() {
         echo -e "${RED}[!] Tunnel already exists — pass --force to overwrite.${NC}"
         return 1
     fi
+    gre_pair_ok "$LOCAL_GRE" "$PEER_GRE" "$TUNNEL_NAME" || return 1
     setup_gre_backhaul_iran_server_noninteractive "$LOCAL_PUB" "$REMOTE_PUB" "$PORT" "$TOKEN" "$LOCAL_GRE" "$PEER_GRE" "$TRANSPORT" "$PORTS"
 }
 
@@ -11481,6 +11870,7 @@ cli_setup_gre_backhaul_foreign() {
             *) echo -e "${RED}[!] Unknown flag: $1${NC}"; return 1 ;;
         esac
     done
+    foreign_first_allowed || return 1
     if [[ -n "$BUNDLE" ]]; then
         bundle_parse "$BUNDLE" || { echo -e "${RED}[!] Bad bundle: $BUNDLE${NC}"; return 1; }
         TOKEN=$B_TOKEN
@@ -11502,6 +11892,7 @@ cli_setup_gre_backhaul_foreign() {
         echo -e "${RED}[!] Tunnel already exists — pass --force to overwrite.${NC}"
         return 1
     fi
+    gre_pair_ok "$LOCAL_GRE" "$PEER_GRE" "$TUNNEL_NAME" || return 1
     setup_gre_backhaul_foreign_server_noninteractive "$LOCAL_PUB" "$REMOTE_PUB" "$PORT" "$TOKEN" "$LOCAL_GRE" "$PEER_GRE" "$TRANSPORT"
 }
 
@@ -12431,7 +12822,7 @@ cli_join_hub() {
     bundle_parse "$BUNDLE" || { echo -e "${RED}[!] Not a valid bundle (hsh1_, bh1_ or gh1_).${NC}"; return 1; }
     case "$DIAL" in auto|gre|public) ;; *) DIAL=auto ;; esac
     is_valid_ip "$RELAY_IP" || { echo -e "${RED}[!] Invalid --relay-ip '${RELAY_IP}'.${NC}"; return 1; }
-    if ! systemctl is-enabled --quiet frpc 2>/dev/null && ! systemctl is-enabled --quiet backhaul-client 2>/dev/null; then
+    if ! systemctl is-enabled --quiet frpc 2>/dev/null && ! systemctl is-enabled --quiet backhaul-client 2>/dev/null && [[ "$(hubs_joined)" -eq 0 ]]; then
         echo -e "${RED}[!] Set this server up with its first Iran hub first (Setup, or hashem setup-foreign --bundle ...). join-hub adds the second and later hubs.${NC}"
         return 1
     fi
@@ -12448,8 +12839,11 @@ cli_join_hub() {
     LOCAL_PUB=$(ip route get "$B_IRAN_PUB" 2>/dev/null | awk '/src/ {for (i = 1; i <= NF; i++) if ($i == "src") {print $(i + 1); exit}}')
     # GRE when the bundle carries one and its inner addresses are free here
     if [[ "$B_ENGINE" != "backhaul" && -n "${B_FOREIGN_GRE:-}" ]]; then
-        if ip -o -4 addr show 2>/dev/null | grep -qw "$B_FOREIGN_GRE"; then
-            echo -e "${YELLOW}[!] The GRE address ${B_FOREIGN_GRE} in this bundle is already used here; this hub is dialed on its public IP, without GRE.${NC}"
+        local GRE_WHY
+        GRE_WHY=$(gre_py clash "$B_FOREIGN_GRE" "$B_IRAN_GRE" 2>/dev/null)
+        [[ "$GRE_WHY" == warn:* ]] && { echo -e "${YELLOW}[!] GRE ${GRE_WHY#warn:}.${NC}"; GRE_WHY=""; }
+        if [[ -n "$GRE_WHY" ]]; then
+            echo -e "${YELLOW}[!] GRE of this bundle: ${GRE_WHY}; this hub is dialed on its public IP, without GRE.${NC}"
         else
             GRE_IF="gre-h${ID}"
             carrier_init_kernel 2>/dev/null || true
@@ -12487,7 +12881,10 @@ d.setdefault("hubs", []).append({"id": int(iid), "name": name, "iran_pub": pub, 
     "svc": svc, "conf": conf, "gre_if": gif, "port": int(port), "iran_gre": igre, "foreign_gre": fgre,
     "transport": tr, "ports": [int(x) for x in ports.replace("-", " ").replace(",", " ").split() if x.isdigit()],
     "dial": dial})
-json.dump(d, open(f, "w"), indent=2)
+tmp = f + ".tmp"
+json.dump(d, open(tmp, "w"), indent=2)
+os.chmod(tmp, 0o600)
+os.replace(tmp, f)
 PYEOF
     sleep 2
     if systemctl is-active --quiet "$SVC"; then
@@ -12528,6 +12925,8 @@ cli_hubs() {
     echo -e "${BOLD}Iran hubs this server serves${NC}"
     if systemctl is-enabled --quiet frpc 2>/dev/null || systemctl is-enabled --quiet backhaul-client 2>/dev/null; then
         echo -e "  1  first hub      ${main:-?}"
+    elif [[ "$(hubs_joined)" -gt 0 ]]; then
+        : # its first hub was removed; the others are listed below
     else
         echo "  (none: this is not a foreign server)"
         return 0
@@ -12644,6 +13043,7 @@ if [[ $# -gt 0 ]]; then
             menu_backhaul ;;
         backhaul-migrate) cli_backhaul_migrate ;;
         spoof|spoof-tunnel) shift; cli_spoof "$@" ;;
+        g6fwd|ipv6-gre-forward) shift; cli_g6fwd "$@" ;;
         xray|xray-tunnel) shift; cli_xray "$@" ;;
         remove-tunnel)
             case "${2:-}" in

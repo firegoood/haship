@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +38,7 @@ type cpuSample struct {
 func handleDashboard(w http.ResponseWriter, r *http.Request) {
 	// Everything host-derived comes from the shared snapshot: this handler never forks.
 	snap := currentSnapshot()
+	mainRx, mainTx := mainCounters(snap)
 	setSnapshotAgeHeader(w, snap)
 	st := snap.Local
 	traffic := snap.Traffic
@@ -106,14 +108,44 @@ func handleDashboard(w http.ResponseWriter, r *http.Request) {
 		case up > 0:
 			health = "DEGRADED"
 		}
+	} else if len(snap.Hubs) > 0 {
+		// a foreign server with several Iran hubs, with or without its first one
+		states := make([]string, 0, len(snap.Hubs)+1)
+		if hasFirstTunnel(st) {
+			h := spokeHealth(snap)
+			states = append(states, h.State)
+			reasons, icmpFiltered, latMs, latKind = h.Reasons, h.ICMPFiltered, h.LatencyMs, h.LatencyKind
+		}
+		for _, h := range snap.Hubs {
+			states = append(states, h.HealthState)
+			anyUp = anyUp || h.FrpUp
+			if h.HealthState != stateHealthy {
+				for _, rs := range h.Reasons {
+					reasons = append(reasons, h.Name+": "+rs)
+				}
+			}
+			if latKind == "" {
+				latMs, latKind = h.LatencyMs, h.LatencyKind
+			}
+		}
+		healthy, up := 0, 0
+		for _, s := range states {
+			if s == stateHealthy {
+				healthy++
+			}
+			if s != stateDown {
+				up++
+			}
+		}
+		if healthy == len(states) {
+			health = "HEALTHY"
+		} else if up > 0 {
+			health = "DEGRADED"
+		}
 	} else {
-		pingMs := parsePingMs(st.PingMs)
 		greConfigured := st.Gre.Exists || st.FrpUp
 		if greConfigured {
-			h := ComputeHealth(LinkSignals{
-				ServiceActive: st.FrpUp, GreIfUp: st.Gre.Exists, Session: snap.LocalSession, TCPRTTms: snap.LocalRTT,
-				ICMPOK: st.PingOK, ICMPms: pingMs, ICMPFresh: st.PingOK || snap.LocalSession,
-			})
+			h := spokeHealth(snap)
 			health = map[string]string{stateHealthy: "HEALTHY", stateDegraded: "DEGRADED", stateDown: "DOWN"}[h.State]
 			reasons, icmpFiltered, latMs, latKind = h.Reasons, h.ICMPFiltered, h.LatencyMs, h.LatencyKind
 		} else if bagherActive {
@@ -137,6 +169,18 @@ func handleDashboard(w http.ResponseWriter, r *http.Request) {
 	lastErr := lastErrorEvent()
 
 	engine := st.Engine
+	if engine == "" && !hasFirstTunnel(st) { // every other tunnel's engine, when they agree
+		var kinds []string
+		for _, p := range peers {
+			kinds = append(kinds, peerCarrier(p.peerRecord).Engine)
+		}
+		for _, h := range snap.Hubs {
+			kinds = append(kinds, h.Engine)
+		}
+		if k := slices.Compact(slices.Sorted(slices.Values(kinds))); len(k) == 1 {
+			engine = k[0]
+		}
+	}
 	if engine == "" {
 		if strings.HasPrefix(st.FrpSvc, "backhaul") {
 			engine = "backhaul"
@@ -152,6 +196,8 @@ func handleDashboard(w http.ResponseWriter, r *http.Request) {
 		"health":          health,
 		"peer_count":      len(peers),
 		"peers":           peers,
+		"hubs":            snap.Hubs,
+		"base_peer":       st.BasePeer, // the first tunnel is this peer, not one more
 		"ping_ok":         st.PingOK,
 		"ping":            nilIfEmpty(st.PingMs),
 		"health_state":    strings.ToLower(health),
@@ -197,6 +243,12 @@ func handleDashboard(w http.ResponseWriter, r *http.Request) {
 		"bagher":      bagherStatus,
 		"xray":        xrayDashLinks(snap),
 		"checked":     time.Now().UTC().Format(time.RFC3339),
+		// the base tunnel's counters, read with the peers' (see mainCounters)
+		"main_rx": mainRx,
+		"main_tx": mainTx,
+		// each Bagher link's counters ("bagher-1" the first, "bagher-<id>"
+		// the others): its speed on the Dashboard, as the other tunnels have
+		"bagher_counters": bagherCounters(snap),
 	}
 	writeJSON(w, d)
 }

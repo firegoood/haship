@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -79,6 +80,17 @@ type meshBeat struct {
 	// the latest ones.
 	DNSBy  string `json:"dns_by,omitempty"`
 	DNSVer int64  `json:"dns_ver,omitempty"`
+
+	// DNSDown: the hub cannot reach the DNS provider, so another one writes the
+	// domain. DNSRecs is what the domain points to, from the hub that writes it.
+	DNSDown bool     `json:"dns_down,omitempty"`
+	DNSRecs []string `json:"dns_recs,omitempty"`
+	// Starting: the panel has just started and does not know yet whether its
+	// tunnels work (Healthy says nothing).
+	Starting bool `json:"starting,omitempty"`
+	// Load is the traffic of the hub's tunnels in bytes per second, nil when it
+	// is not measured for every one of them.
+	Load *float64 `json:"load,omitempty"`
 
 	// Links are the hub's foreign servers, for the cluster map of the other
 	// hubs (which foreign server each Iran hub reaches).
@@ -172,6 +184,30 @@ func meshLinksOf(s *HubSnapshot) []meshLink {
 	}
 	return out
 }
+
+// meshLoad is the traffic of all tunnels together, nil when one that works has
+// no counters (the others' sum would say nothing about the hub's share).
+func meshLoad(s *HubSnapshot, links []meshLink) *float64 {
+	if s == nil || len(links) == 0 {
+		return nil
+	}
+	for _, l := range s.All() {
+		if l.RemotePub != "" && (l.HealthState == stateHealthy || l.HealthState == stateDegraded) && (l.Rx == nil || l.Tx == nil) {
+			return nil
+		}
+	}
+	sum := 0.0
+	for _, l := range links {
+		sum += l.Bps
+	}
+	return &sum
+}
+
+// meshWarmup: how long after its start a panel may need to see its tunnels.
+const meshWarmup = 20 * time.Second
+
+// panelUptime is how long the panel runs (a var for tests).
+var panelUptime = func() time.Duration { return time.Since(panelStartedAt) }
 
 // hubRT is what this hub knows about another one right now.
 type hubRT struct {
@@ -300,7 +336,7 @@ func meshSelfBeat(c ClusterConfig) meshBeat {
 	}
 	b := meshBeat{ID: c.NodeID, Name: c.Name, IP: ip, IP6: meshIP6(), Port: cfg.Port, Pools: map[string]meshPoolState{}, Version: panelVersion}
 	clusterRT.mu.Lock()
-	anyOK := false
+	anyOK, pools := false, 0
 	for _, p := range c.Pools {
 		pl := clusterRT.plans[p.key()]
 		healthy := 0
@@ -308,6 +344,9 @@ func meshSelfBeat(c ClusterConfig) meshBeat {
 			if lr := clusterRT.links[t.Link]; lr != nil && lr.Up {
 				healthy++
 			}
+		}
+		if !p.Disabled {
+			pools++
 		}
 		if pl.State == poolOK || pl.State == poolDegraded {
 			anyOK = true
@@ -318,17 +357,23 @@ func meshSelfBeat(c ClusterConfig) meshBeat {
 	}
 	clusterRT.mu.Unlock()
 	snap := lbSnapshot()
-	if len(c.Pools) == 0 {
-		// Without pools the cluster monitor is idle and its link list stops
+	if pools == 0 {
+		// Without (enabled) pools the cluster monitor is idle and its link list stops
 		// being updated (it keeps what it had when the last pool went): the
 		// live snapshot says whether a tunnel works.
 		anyOK = snapAnyLinkWorks(snap)
 	}
 	b.Links = meshLinksOf(snap)
+	b.Load = meshLoad(snap, b.Links)
 	b.Healthy = anyOK
+	b.Starting = !anyOK && (snap == nil || snap.AgeMs() < 0 || panelUptime() < meshWarmup)
 	if c.DNS.Enabled {
 		b.DNS = c.DNS.Name
 		b.DNSBy, b.DNSVer = dnsControllerID(c), c.DNS.Version
+		b.DNSDown = dnsReachDown(c.DNS)
+		if dnsLeading.Load() {
+			b.DNSRecs = c.DNS.Records
+		}
 	}
 	b.Weight = dnsWeight(c.DNS.Weight)
 	b.Master = c.DNS.Enabled && c.DNS.Master
@@ -410,11 +455,20 @@ func meshAddHub(code string) (HubPeer, error) {
 	if mc.ID == c.NodeID {
 		return HubPeer{}, fmt.Errorf("this is this hub's own code: paste it on another Iran server")
 	}
+	secret := mc.Secret
 	if c.Secret != "" && c.Secret != mc.Secret && len(c.Hubs) > 0 {
-		return HubPeer{}, fmt.Errorf("this hub is already linked with other hubs under another secret; remove them first")
+		// This hub already has a cluster and the new hub made its code with
+		// a secret of its own (its first Show Join Code): the new hub takes
+		// this cluster's secret, so a third, fourth or fifth hub can be
+		// linked from any hub of the cluster.
+		if err := meshAdopt(c, mc); err != nil {
+			return HubPeer{}, err
+		}
+		secret = c.Secret
 	}
 	self := meshSelfBeat(c)
-	ans, _, err := meshPost(mc.URL, "/hello", mc.Secret, self)
+	self.Hubs = c.Hubs // the new hub links with them too (meshMeet)
+	ans, _, err := meshPost(mc.URL, "/hello", secret, self)
 	if err != nil {
 		return HubPeer{}, fmt.Errorf("cannot reach %s: %v", mc.URL, err)
 	}
@@ -423,7 +477,7 @@ func meshAddHub(code string) (HubPeer, error) {
 	}
 	h := HubPeer{ID: ans.ID, Name: ans.Name, URL: mc.URL, PublicIP: ans.IP}
 	_, err = updateClusterConfig(func(x *ClusterConfig) error {
-		x.Secret = mc.Secret
+		x.Secret = secret
 		meshUpsert(x, h)
 		for _, o := range ans.Hubs {
 			if o.ID != x.NodeID && o.ID != h.ID {
@@ -439,12 +493,116 @@ func meshAddHub(code string) (HubPeer, error) {
 	// Introduce ourselves to the hubs we learned about.
 	for _, o := range ans.Hubs {
 		if o.ID != c.NodeID && o.ID != h.ID {
-			if _, _, err := meshPost(o.URL, "/hello", mc.Secret, self); err != nil {
+			if _, _, err := meshPost(o.URL, "/hello", secret, self); err != nil {
 				clusterEventf("warn", "Hub %s could not be told about this hub yet: %v", o.Name, err)
 			}
 		}
 	}
 	return h, nil
+}
+
+// meshAdoptReq asks a hub that has no other hub yet to take this cluster's
+// secret (sealed with the secret of its own join code).
+type meshAdoptReq struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Secret string `json:"secret"`
+}
+
+type meshAdoptAns struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+// meshAdopt gives the hub of code mc this cluster's secret. The request is
+// signed with the secret of that hub's code, so only who has its join code
+// can ask, as for linking itself.
+func meshAdopt(c ClusterConfig, mc meshCode) error {
+	sealed, err := syncSeal(mc.Secret, c.Secret)
+	if err != nil {
+		return err
+	}
+	var ans meshAdoptAns
+	err = meshCall(HubPeer{ID: mc.ID, URL: mc.URL}, mc.Secret, "/adopt", meshAdoptReq{ID: c.NodeID, Name: c.Name, Secret: sealed}, &ans, 10*time.Second)
+	if err != nil {
+		if errors.Is(err, errMeshRefused) {
+			return fmt.Errorf("the hub at %s runs an older panel: update it to this hub's version, or press Show Join Code on this hub and paste that code on it", mc.URL)
+		}
+		return fmt.Errorf("cannot reach %s: %v", mc.URL, err)
+	}
+	if !ans.OK {
+		return errors.New(ans.Error)
+	}
+	return nil
+}
+
+// POST /_hc/adopt: another hub adds this one to its cluster. Signed with this
+// hub's own secret (the one in its join code); accepted only while this hub
+// has no other hub, so it never leaves a cluster it is in.
+func handleMeshAdopt(w http.ResponseWriter, r *http.Request) {
+	c := loadClusterConfig()
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<12))
+	if err != nil || c.Secret == "" || meshVerify(c.Secret, r.Header, body, time.Now()) != nil {
+		http.NotFound(w, r)
+		return
+	}
+	var req meshAdoptReq
+	if json.Unmarshal(body, &req) != nil || req.ID == "" || req.ID == c.NodeID {
+		http.NotFound(w, r)
+		return
+	}
+	ans := meshAdoptAns{}
+	newSecret, err := syncOpen(c.Secret, req.Secret)
+	if err != nil || len(newSecret) < 32 {
+		ans.Error = "the request cannot be read"
+		meshAnswer(w, c.Secret, ans)
+		return
+	}
+	_, err = updateClusterConfig(func(x *ClusterConfig) error {
+		if x.Secret != c.Secret {
+			return errors.New("this hub's cluster secret changed meanwhile: try again")
+		}
+		if len(x.Hubs) > 0 && x.Secret != newSecret {
+			return errors.New("this hub is already linked with other hubs: show its join code and paste it on the other hub instead, or unlink its hubs first")
+		}
+		x.Secret = newSecret
+		return nil
+	})
+	if err != nil {
+		ans.Error = err.Error()
+	} else {
+		ans.OK = true
+		clusterEventf("info", "Iran hub %s adds this hub to its cluster.", req.Name)
+	}
+	meshAnswer(w, c.Secret, ans) // the asking hub checks it with the code's secret
+}
+
+// meshMeet links this hub with the hubs that a new hub's hello names (the
+// hub that added this one by its code knows the rest of the cluster). Each
+// is kept only when it answers a signed hello as itself.
+func meshMeet(hubs []HubPeer) {
+	c := loadClusterConfig()
+	self := meshSelfBeat(c)
+	for _, o := range hubs {
+		if o.ID == "" || o.ID == c.NodeID || o.URL == "" {
+			continue
+		}
+		known := false
+		for _, h := range c.Hubs {
+			known = known || h.ID == o.ID
+		}
+		if known {
+			continue
+		}
+		ans, _, err := meshPost(o.URL, "/hello", c.Secret, self)
+		if err != nil || ans.ID != o.ID {
+			clusterEventf("warn", "Hub %s could not be linked yet: %v", o.Name, err)
+			continue
+		}
+		h := HubPeer{ID: ans.ID, Name: ans.Name, URL: o.URL, PublicIP: ans.IP}
+		_, _ = updateClusterConfig(func(x *ClusterConfig) error { meshUpsert(x, h); return nil })
+		clusterEventf("info", "Linked with Iran hub %s (%s).", h.Name, h.PublicIP)
+	}
 }
 
 func meshUpsert(c *ClusterConfig, h HubPeer) {
@@ -493,6 +651,8 @@ func meshRemoveHub(id string) bool {
 func mountMeshRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+meshRoutePrefix+"/hello", meshHandler(true))
 	mux.HandleFunc("POST "+meshRoutePrefix+"/beat", meshHandler(false))
+	mux.HandleFunc("POST "+meshRoutePrefix+"/adopt", handleMeshAdopt)
+	mux.HandleFunc("POST "+meshRoutePrefix+"/update", handleMeshUpdate)       // update_remote.go
 	mux.HandleFunc("POST "+meshRoutePrefix+"/tunnels", handleMeshTunnels)     // cluster_sync.go
 	mux.HandleFunc("POST "+meshRoutePrefix+"/deliver", handleMeshDeliver)     // cluster_sync.go
 	mux.HandleFunc("POST "+meshRoutePrefix+"/pull", handleMeshPull)           // cluster_sync.go
@@ -548,6 +708,9 @@ func meshHandler(hello bool) http.HandlerFunc {
 			if !known {
 				clusterEventf("info", "Iran hub %s (%s) linked with this hub.", h.Name, h.PublicIP)
 			}
+			if hello && len(in.Hubs) > 0 {
+				go meshMeet(in.Hubs)
+			}
 		}
 		meshRecord(in, 0, nil)
 		out := meshSelfBeat(c)
@@ -600,6 +763,7 @@ func startMeshLoop() {
 		if c.Secret == "" || len(c.Hubs) == 0 {
 			continue
 		}
+		clusterGreRefresh(c)
 		self := meshSelfBeat(c)
 		var wg sync.WaitGroup
 		for _, h := range c.Hubs {
@@ -630,7 +794,7 @@ func meshForwardTarget(c ClusterConfig, p LBPool) string {
 	best, bestLat := "", 0.0
 	for _, h := range c.Hubs {
 		st := meshState[h.ID]
-		if st == nil || !st.Up || !isIPv4(h.PublicIP) {
+		if st == nil || !st.Up || !isIPv4(hubIP4(h, st)) {
 			continue
 		}
 		okAll := true
@@ -641,7 +805,7 @@ func meshForwardTarget(c ClusterConfig, p LBPool) string {
 			}
 		}
 		if okAll && (best == "" || st.LatencyMs < bestLat) {
-			best, bestLat = h.PublicIP, st.LatencyMs
+			best, bestLat = hubIP4(h, st), st.LatencyMs
 		}
 	}
 	return best

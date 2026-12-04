@@ -22,7 +22,7 @@ import (
 type alertConfig struct {
 	Enabled      bool   `json:"enabled"`
 	WebhookURL   string `json:"webhook_url,omitempty"`
-	Telegram     bool   `json:"telegram"`              // reuse bot token/chat from watchdog.json
+	Telegram     bool   `json:"telegram"`              // also through the panel's Telegram bot (tgroute.go)
 	NotifyDegrad bool   `json:"notify_degraded"`       // also alert on healthy<->degraded
 	MinGapSec    int    `json:"min_gap_sec,omitempty"` // per-link minimum between alerts (default 120)
 }
@@ -34,6 +34,9 @@ type alertEvent struct {
 	Why  string `json:"why,omitempty"`
 	At   string `json:"at"`
 	Host string `json:"host"`
+	// Tunnel: the event is about a tunnel. The watchdog sends those to
+	// Telegram itself when it watches the tunnels, so they are not sent twice.
+	Tunnel bool `json:"-"`
 }
 
 func alertConfigPath() string { return filepath.Join(configDir, "alerts.json") }
@@ -68,7 +71,10 @@ func validWebhookURL(u string) bool {
 
 // ---- state-change tracker (pure, tested) ----
 
-type linkSnap struct{ Name, State, Why string }
+type linkSnap struct {
+	Name, State, Why string
+	Tunnel           bool // a tunnel (not the disk, RAM or a certificate)
+}
 
 type alertTracker struct {
 	mu       sync.Mutex
@@ -121,7 +127,7 @@ func (t *alertTracker) observe(now time.Time, links []linkSnap, cfg alertConfig)
 			continue // flapping: suppress, state is still recorded
 		}
 		t.lastSent[l.Name] = now
-		out = append(out, alertEvent{Link: l.Name, From: prev, To: l.State, Why: l.Why, At: now.UTC().Format(time.RFC3339)})
+		out = append(out, alertEvent{Link: l.Name, From: prev, To: l.State, Why: l.Why, At: now.UTC().Format(time.RFC3339), Tunnel: l.Tunnel})
 	}
 	for k := range t.last {
 		if !seen[k] {
@@ -174,50 +180,6 @@ func sendWebhook(raw string, e alertEvent) error {
 // tgAPIBase is Telegram's Bot API address; tests point it elsewhere.
 var tgAPIBase = "https://api.telegram.org"
 
-func sendTelegram(wd watchdogConfig, text string) error {
-	if wd.TGBotToken == "" || wd.TGChatID == "" {
-		return fmt.Errorf("telegram bot token/chat id not configured (Watchdog tab)")
-	}
-	client := alertClient
-	viaTunnel := wd.TGRoute == "tunnel" && (wd.TGTunnelID != nil || wd.TGTunnelPort > 0)
-	if viaTunnel {
-		port, err := routePort(wd.TGTunnelID, wd.TGTunnelPort)
-		if err != nil {
-			return fmt.Errorf("telegram tunnel route: %v", err)
-		}
-		if wd.TGTunnelID == nil { // an old manual port: say now if it is no SOCKS5 proxy
-			if err := tunnelProxyReady(port); err != nil {
-				return fmt.Errorf("telegram tunnel route: %v", err)
-			}
-		}
-		client = tunnelProxyClient(port, 20*time.Second)
-	}
-	api := tgAPIBase + "/bot" + wd.TGBotToken + "/sendMessage"
-	resp, err := client.PostForm(api, url.Values{"chat_id": {wd.TGChatID}, "text": {text}})
-	if err != nil {
-		if viaTunnel && wd.TGTunnelID != nil {
-			if why := routeWhy(wd.TGTunnelID); why != "" {
-				return fmt.Errorf("telegram tunnel route: %s", why)
-			}
-		}
-		return redactErr(err, wd.TGBotToken)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode >= 300 {
-		// Telegram says what is wrong in the body ("Unauthorized" for a bad
-		// token, "chat not found" for a bad chat id): pass it on.
-		var r struct {
-			Description string `json:"description"`
-		}
-		if json.Unmarshal(body, &r) == nil && r.Description != "" {
-			return fmt.Errorf("telegram said: %s (HTTP %d)", redactText(r.Description, wd.TGBotToken), resp.StatusCode)
-		}
-		return fmt.Errorf("telegram returned HTTP %d", resp.StatusCode)
-	}
-	return nil
-}
-
 func redactText(s, secret string) string {
 	if secret == "" {
 		return s
@@ -256,7 +218,7 @@ func deliverAlerts(cfg alertConfig, events []alertEvent) {
 				recordError("E-WD-01", "alerts", "webhook failed: "+err.Error())
 			}
 		}
-		if cfg.Telegram {
+		if cfg.Telegram && !(e.Tunnel && watchdogSendsTunnels()) {
 			if err := sendTelegram(wd, alertText(e)); err != nil {
 				recordError("E-WD-01", "alerts", "telegram failed: "+err.Error())
 			}
@@ -286,7 +248,7 @@ func alertLinks(s *HubSnapshot, now time.Time, t *alertTracker) []linkSnap {
 		if name == "" {
 			name = fmt.Sprintf("peer-%d", l.ID)
 		}
-		links = append(links, linkSnap{Name: name, State: l.HealthState, Why: reasonsText(l.Reasons)})
+		links = append(links, linkSnap{Name: name, State: l.HealthState, Why: reasonsText(l.Reasons), Tunnel: true})
 	}
 	if d, ok := doctorAlertLink(); ok { // scheduled Diagnostics (doctor_more.go)
 		links = append(links, d)
@@ -298,11 +260,10 @@ func alertLinks(s *HubSnapshot, now time.Time, t *alertTracker) []linkSnap {
 
 func handleAlertsGet(w http.ResponseWriter, r *http.Request) {
 	c := loadAlertConfig()
-	wd := loadWatchdogConfig()
 	writeJSON(w, map[string]any{
 		"enabled": c.Enabled, "webhook_url": maskURL(c.WebhookURL), "telegram": c.Telegram,
 		"notify_degraded": c.NotifyDegrad, "min_gap_sec": c.MinGapSec,
-		"telegram_configured": wd.TGBotToken != "" && wd.TGChatID != "",
+		"telegram_configured": tgAlertReady(),
 	})
 }
 
