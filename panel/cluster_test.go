@@ -738,19 +738,23 @@ func signedReq(t *testing.T, path, secret string, b meshBeat) *http.Request {
 	t.Helper()
 	body, _ := json.Marshal(b)
 	r := httptest.NewRequest("POST", path, bytes.NewReader(body))
-	meshSetSig(r.Header, secret, body)
+	meshSetSigFor(r.Header, secret, "req:"+path, body)
 	return r
 }
 
 func TestMeshSignVerify(t *testing.T) {
 	h := http.Header{}
 	body := []byte(`{"id":"x"}`)
-	meshSetSig(h, "k1", body)
+	meshSetSigFor(h, "k1", "req:/_hc/beat", body)
 	now := time.Now()
-	if err := meshVerify("k1", h, body, now); err != nil {
+	// Cross-endpoint replay must be rejected before consuming nonce.
+	if err := meshVerifyFor("k1", "req:/_hc/update", h, body, now); err == nil {
+		t.Fatal("cross-endpoint replay (/beat -> /update) accepted")
+	}
+	if err := meshVerifyFor("k1", "req:/_hc/beat", h, body, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := meshVerify("k1", h, body, now); err == nil || !strings.Contains(err.Error(), "replayed") {
+	if err := meshVerifyFor("k1", "req:/_hc/beat", h, body, now); err == nil || !strings.Contains(err.Error(), "replayed") {
 		t.Fatalf("replay accepted: %v", err)
 	}
 	h2 := http.Header{}
@@ -770,6 +774,27 @@ func TestMeshSignVerify(t *testing.T) {
 	}
 	if err := meshVerify("k1", http.Header{}, body, now); err == nil {
 		t.Fatal("unsigned accepted")
+	}
+}
+
+// A hub before v3.3.2 signs requests without the route and checks only
+// X-Hashem-Sig unscoped: both directions keep working during an update.
+func TestMeshSignMixedVersions(t *testing.T) {
+	body := []byte(`{"id":"x"}`)
+	now := time.Now()
+	old := http.Header{}
+	meshSetSig(old, "k1", body) // what an older hub sends
+	if err := meshVerifyFor("k1", "req:/_hc/beat", old, body, now); err != nil {
+		t.Fatalf("request from an older hub refused: %v", err)
+	}
+	h := http.Header{}
+	meshSetSigFor(h, "k1", "req:/_hc/beat", body)
+	if err := meshVerify("k1", h, body, now); err != nil { // what an older hub checks
+		t.Fatalf("an older hub would refuse this request: %v", err)
+	}
+	h.Set("X-Hashem-Sig-Route", "00")
+	if err := meshVerifyFor("k1", "req:/_hc/beat", h, body, now); err == nil {
+		t.Fatal("a bad route signature accepted")
 	}
 }
 

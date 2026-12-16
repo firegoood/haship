@@ -170,6 +170,10 @@ func TestG6Scripts(t *testing.T) {
 		"ip -6 tunnel add h6f3 mode ip6gre local 2001:db8:1::10 remote 2001:db8:2::20 key 31234 encaplimit none hoplimit 64",
 		"ip addr add 10.79.0.1/30 dev h6f3",
 		"ip link set h6f3 mtu 1380 txqueuelen 1000 up",
+		// BBR on the link's own routes (cubic collapses on a lossy path)
+		"modprobe tcp_bbr 2>/dev/null || true",
+		"cc='congctl bbr'",
+		"ip route replace 10.79.0.0/30 dev h6f3 proto kernel scope link src 10.79.0.1 $cc",
 		"sysctl -qw net.ipv4.conf.h6f3.rp_filter=0",
 		"sysctl -qw net.ipv4.ip_forward=1",
 		"nft -f ",
@@ -201,7 +205,8 @@ func TestG6Scripts(t *testing.T) {
 	for _, want := range []string{
 		"ip -6 tunnel add h6f7 mode ip6gre local 2001:db8:2::20 remote 2001:db8:1::10 key 31234",
 		"ip addr add 10.79.0.2/30 dev h6f7",
-		"ip route replace default dev h6f7 table 27907",
+		"ip route replace 10.79.0.0/30 dev h6f7 proto kernel scope link src 10.79.0.2 $cc",
+		"ip route replace default dev h6f7 table 27907 $cc",
 		"ip rule add from 10.79.0.2 table 27907 priority 27907",
 		"net.ipv4.conf.all.rp_filter=2",
 	} {
@@ -399,6 +404,7 @@ type g6Fake struct {
 	failOn   string
 	pingOK   bool
 	tunnelOK bool
+	features []string // what the foreign panel can run ("frp")
 }
 
 func (f *g6Fake) via(method, path string, payload any, timeout time.Duration) ([]byte, error) {
@@ -410,7 +416,7 @@ func (f *g6Fake) via(method, path string, payload any, timeout time.Duration) ([
 	}
 	switch {
 	case strings.HasSuffix(path, "/info"):
-		return json.Marshal(g6PeerInfo{PublicIP6: tF6, PublicIP4: tF4, PanelPort: 7777, Keys: []int{31234}})
+		return json.Marshal(g6PeerInfo{PublicIP6: tF6, PublicIP4: tF4, PanelPort: 7777, Keys: []int{31234}, Features: f.features})
 	case strings.HasSuffix(path, "/echo"):
 		return []byte(`{"port":40000}`), nil
 	case strings.HasSuffix(path, "/apply"):
@@ -435,7 +441,7 @@ func g6StubNet(t *testing.T, f *g6Fake) {
 		return f.via(method, path, payload, timeout)
 	}
 	g6Ping = func(dev, addr string) (bool, float64) { return f.pingOK, 12.5 }
-	g6DataTest = func(proto, host string, port, size int, timeout time.Duration) (float64, error) {
+	g6DataTest = func(src, proto, host string, port, size int, timeout time.Duration) (float64, error) {
 		if host == "10.79.0.2" && !f.tunnelOK {
 			return 0, errors.New("i/o timeout")
 		}

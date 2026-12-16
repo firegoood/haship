@@ -110,6 +110,7 @@ var errCatalog = map[string]errInfo{
 	"E-LIC-04": {400, "license key expired", "This license has expired. Contact your provider for renewal."},
 	"E-LIC-05": {400, "license machine id mismatch", "This license is bound to a different server. Machine hash does not match."},
 	"E-LIC-06": {500, "failed saving license", "Check that /etc/gre-panel is writable (disk full or read-only?)."},
+	"E-LIC-07": {403, "this server's license is no longer valid: every tunnel is stopped and the panel is locked", "Activate a valid license key (Settings, License, or hashem license activate <KEY>). Get one at https://pdnczone.com"},
 	// sentinel addon
 	"E-SENTINEL-01": {403, "license missing the sentinel feature", "Activate a license that includes the 'sentinel' feature."},
 	"E-SENTINEL-02": {500, "sentinel install failed", "The installer output is appended; check internet access for dependencies and Xray."},
@@ -117,6 +118,22 @@ var errCatalog = map[string]errInfo{
 	"E-SENTINEL-04": {409, "sentinel is not installed", "Install Sentinel first."},
 	"E-SENTINEL-05": {409, "a sentinel install is already running", "Wait for the current install to finish, then refresh."},
 	"E-SENTINEL-06": {400, "bad sentinel request", "Reload the page and try again."},
+	// jafar addon
+	"E-JAFAR-01": {400, "jafar bundle checksum mismatch", "The downloaded or uploaded bundle failed SHA-256 verification and was refused."},
+	"E-JAFAR-02": {500, "jafar install failed", "Check internet/mirror access or upload an offline bundle with matching SHA-256."},
+	"E-JAFAR-03": {500, "jafar service failed", "Check: journalctl -u jafar -n 50"},
+	"E-JAFAR-04": {409, "jafar is not installed", "Install Jafar first."},
+	"E-JAFAR-05": {409, "a jafar install is already running", "Wait for the current install to finish, then refresh."},
+	"E-JAFAR-06": {400, "bad jafar request", "Reload the page and try again."},
+	"E-JAFAR-07": {409, "install jafar on the central panel", "This server is a node; install Jafar on your central panel instead."},
+	"E-JAFAR-08": {422, "sni apply blocked", "The foreign server could not validate this SNI over TLS 1.3 + h2, or the caller is read-only."},
+	// connected apps (desktop pairing & signed requests)
+	"E-APP-01": {400, "bad connected-app request", "Check the request payload and try again."},
+	"E-APP-02": {401, "invalid or expired pairing code", "Generate a fresh 5-minute pairing code in Settings → Access → Connected apps."},
+	"E-APP-03": {429, "app pairing temporarily locked", "Too many wrong pairing codes; wait 15 minutes before trying again."},
+	"E-APP-04": {403, "2FA code required", "Enter your current 6-digit authenticator code to create a pairing code."},
+	"E-APP-05": {401, "app authentication failed or device revoked", "Re-pair this device from Settings → Access → Connected apps."},
+	"E-APP-06": {409, "replayed app request nonce", "Each signed request must use a fresh nonce within the 60-second window."},
 	// Xray tunnel
 	"E-XRAY-01": {400, "bad Xray tunnel request", "The detail names the field; fix it and try again."},
 	"E-XRAY-02": {409, "Xray-core is not installed", "Install it from the Xray tab (or: hashem xray install)."},
@@ -221,6 +238,7 @@ var errCatalog = map[string]errInfo{
 	"E-CLUSTER-11": {500, "hashem could not change the hub links", "Read the message; the full log is in journalctl -u gre-panel."},
 	// panel access settings
 	"E-ACCESS-00": {0, "access settings changed", "Informational: panel port/username/path saved; gre-panel restarts, tunnels unaffected."},
+	"E-NX-01":     {500, "NX addon state could not be kept", "Check that /etc/gre-panel is writable."},
 	"E-ACCESS-01": {400, "bad access-settings request", "Send current_password plus at least one of port, username, base_path."},
 	"E-ACCESS-02": {401, "current password is incorrect", "Verify your current password before changing access settings."},
 	"E-ACCESS-03": {409, "port conflict detected", "The requested port is reserved or used by a tunnel/proxy. Pick a free port."},
@@ -408,6 +426,9 @@ func handleErrors(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(mem) > n {
 		mem = mem[len(mem)-n:]
+	}
+	for i := range mem {
+		mem[i].Detail = redactLogSecrets(mem[i].Detail)
 	}
 	writeJSON(w, map[string]any{"events": mem, "count": len(mem)})
 }

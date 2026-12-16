@@ -555,6 +555,9 @@ func nodeTunBundleCheck(bundle string, q nodeTunReq, d nodeTunDraft) error {
 	}
 	want := numericPortsFor(q.Engine, parseRawPorts(q.Ports))
 	got := append([]int{}, b.Ports...)
+	if len(b.RawPorts) > 0 {
+		got = append(got, extractNumericPorts(b.RawPorts)...)
+	}
 	slices.Sort(want)
 	slices.Sort(got)
 	switch {
@@ -795,15 +798,7 @@ func nodeTunLinks(ctx context.Context) ([]nodeTunLink, []string) {
 
 // nodeTunLinksPlans is nodeTunLinks with the plans it read (by server id).
 func nodeTunLinksPlans(ctx context.Context) ([]nodeTunLink, []string, map[int]setupPlan) {
-	ids := []int{0}
-	nodesMu.Lock()
-	nodesLoadLocked()
-	for _, rec := range nodesF.Nodes {
-		if nodeSessions[rec.ID] != nil && !rec.Held { // not approved yet: not used for tunnels
-			ids = append(ids, rec.ID)
-		}
-	}
-	nodesMu.Unlock()
+	ids := nodeOnlineIDs()
 	plans := map[int]setupPlan{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup

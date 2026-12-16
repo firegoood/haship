@@ -11,7 +11,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/pdnczone/hashem-panel/panel/internal/wss"
 )
 
 type carrierConfig struct {
@@ -26,23 +29,23 @@ type carrierConfig struct {
 }
 
 type carrierStatusResponse struct {
-	Mode          string           `json:"mode"`
-	Active        string           `json:"active"`
-	ActiveCarrier string           `json:"active_carrier"`
-	FOUPort1      int              `json:"fou_port1"`
-	FOUPort2      int              `json:"fou_port2"`
-	WSSPort       int              `json:"wss_port"`
-	FouPorts      []int            `json:"fou_ports"`
-	Candidates    []string         `json:"candidates"`
-	LastSwitch    string           `json:"last_switch"`
-	SwitchCount   int              `json:"switch_count"`
-	PingStatus    string           `json:"ping_status"`
-	PingRTT       string           `json:"ping_rtt"`
-	StatusText    string           `json:"status_text"`
-	GREExists     bool             `json:"gre_exists"`
-	WSSSNI        string           `json:"wss_sni"`
-	WSSRemote     string           `json:"wss_remote"` // the other server's WSS host: IPv4, IPv6 or a name
-	WSS           wssCarrierStatus `json:"wss"`
+	Mode          string     `json:"mode"`
+	Active        string     `json:"active"`
+	ActiveCarrier string     `json:"active_carrier"`
+	FOUPort1      int        `json:"fou_port1"`
+	FOUPort2      int        `json:"fou_port2"`
+	WSSPort       int        `json:"wss_port"`
+	FouPorts      []int      `json:"fou_ports"`
+	Candidates    []string   `json:"candidates"`
+	LastSwitch    string     `json:"last_switch"`
+	SwitchCount   int        `json:"switch_count"`
+	PingStatus    string     `json:"ping_status"`
+	PingRTT       string     `json:"ping_rtt"`
+	StatusText    string     `json:"status_text"`
+	GREExists     bool       `json:"gre_exists"`
+	WSSSNI        string     `json:"wss_sni"`
+	WSSRemote     string     `json:"wss_remote"` // the other server's WSS host: IPv4, IPv6 or a name
+	WSS           wss.Status `json:"wss"`
 }
 
 type carrierPostRequest struct {
@@ -86,7 +89,15 @@ func defaultCarrierConfig() carrierConfig {
 	}
 }
 
+var carrierCfgMu sync.Mutex
+
 func loadCarrierConfig() carrierConfig {
+	carrierCfgMu.Lock()
+	defer carrierCfgMu.Unlock()
+	return loadCarrierConfigLocked()
+}
+
+func loadCarrierConfigLocked() carrierConfig {
 	def := defaultCarrierConfig()
 	data, err := os.ReadFile(carrierConfigPath())
 	if err != nil {
@@ -136,12 +147,18 @@ func loadCarrierConfig() carrierConfig {
 	c.Candidates = clean
 	// Persist migration exactly once (only when we actually changed something).
 	if needsSave {
-		_ = saveCarrierConfig(c)
+		_ = saveCarrierConfigLocked(c)
 	}
 	return c
 }
 
 func saveCarrierConfig(cfg carrierConfig) error {
+	carrierCfgMu.Lock()
+	defer carrierCfgMu.Unlock()
+	return saveCarrierConfigLocked(cfg)
+}
+
+func saveCarrierConfigLocked(cfg carrierConfig) error {
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
@@ -149,11 +166,7 @@ func saveCarrierConfig(cfg carrierConfig) error {
 	if err := os.MkdirAll(configDir, 0700); err != nil {
 		return err
 	}
-	tmp := carrierConfigPath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, carrierConfigPath())
+	return writeFileAtomic(carrierConfigPath(), data, 0600)
 }
 
 func getPeerGRE() string {
@@ -216,7 +229,7 @@ func handleCarrierGet(w http.ResponseWriter, r *http.Request) {
 			statusText = "Peer not replying"
 		}
 	}
-	wc := loadWSSConfig()
+	wc := wss.Load()
 	resp := carrierStatusResponse{
 		Mode:          cfg.Mode,
 		Active:        cfg.ActiveCarrier,
@@ -234,9 +247,20 @@ func handleCarrierGet(w http.ResponseWriter, r *http.Request) {
 		GREExists:     greExists,
 		WSSSNI:        wc.SNI,
 		WSSRemote:     wssRemoteHost(wc.RemoteAddr),
-		WSS:           getWSSStatus(),
+		WSS:           wss.GetStatus(),
 	}
 	writeJSON(w, resp)
+}
+
+func validCarrierModeSpec(m string) bool {
+	if m == "direct" || m == "wss" {
+		return true
+	}
+	if pStr, ok := strings.CutPrefix(m, "wss:"); ok {
+		p, err := strconv.Atoi(pStr)
+		return err == nil && p >= 1 && p <= 65535
+	}
+	return false
 }
 
 func handleCarrierPost(w http.ResponseWriter, r *http.Request) {
@@ -252,8 +276,8 @@ func handleCarrierPost(w http.ResponseWriter, r *http.Request) {
 	switch act {
 	case "set_mode", "set-mode":
 		m := strings.TrimSpace(req.Mode)
-		if m != "direct" && !strings.HasPrefix(m, "wss") {
-			writeAPIError(w, r, "E-ACTION-01", "invalid mode: want direct or wss:PORT")
+		if !validCarrierModeSpec(m) {
+			writeAPIError(w, r, "E-ACTION-01", "invalid mode: want direct or wss:PORT (1-65535)")
 			return
 		}
 		cfg.Mode = m
@@ -262,10 +286,10 @@ func handleCarrierPost(w http.ResponseWriter, r *http.Request) {
 		cfg.SwitchCount++
 		if strings.HasPrefix(m, "wss") {
 			wssCfg := wssConfigForCarrier(m)
-			_ = saveWSSConfig(wssCfg)
-			_ = startWSSCarrier(wssCfg)
+			_ = wss.Save(wssCfg)
+			_ = wss.Start(wssCfg)
 		} else {
-			_ = stopWSSCarrier()
+			_ = wss.Stop()
 		}
 		_, _ = runHashemCarrierCmd("set", m)
 		_ = saveCarrierConfig(cfg)
@@ -287,6 +311,10 @@ func handleCarrierPost(w http.ResponseWriter, r *http.Request) {
 		t := strings.TrimSpace(req.Target)
 		if t == "" && req.Mode != "" {
 			t = strings.TrimSpace(req.Mode)
+		}
+		if err := carrierApplicable(t); err != nil {
+			writeAPIError(w, r, "E-CARRIER-01", err.Error())
+			return
 		}
 		if out, err := applyCarrierMode(t); err != nil && !strings.Contains(err.Error(), "script not found") {
 			writeAPIError(w, r, "E-CARRIER-01", fmt.Sprintf("%v %s", err, strings.TrimSpace(out)))
@@ -315,12 +343,12 @@ func handleCarrierPost(w http.ResponseWriter, r *http.Request) {
 			cfg.LastSwitch = time.Now().Format("2006-01-02 15:04:05")
 			cfg.SwitchCount++
 			if strings.HasPrefix(cfg.ActiveCarrier, "wss") {
-				wssCfg := loadWSSConfig()
+				wssCfg := wss.Load()
 				wssCfg.Enabled = true
-				_ = saveWSSConfig(wssCfg)
-				_ = startWSSCarrier(wssCfg)
+				_ = wss.Save(wssCfg)
+				_ = wss.Start(wssCfg)
 			} else {
-				_ = stopWSSCarrier()
+				_ = wss.Stop()
 			}
 			_ = saveCarrierConfig(cfg)
 			_, _ = runHashemCarrierCmd("set", cfg.ActiveCarrier)
@@ -351,7 +379,7 @@ func handleCarrierPost(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, r, "E-ACTION-01", "invalid port: must be between 1 and 65535")
 			return
 		}
-		wssCfg := loadWSSConfig()
+		wssCfg := wss.Load()
 		if req.WSSPort > 0 {
 			ps := strconv.Itoa(req.WSSPort)
 			wssCfg.ListenPort = req.WSSPort
@@ -381,9 +409,9 @@ func handleCarrierPost(w http.ResponseWriter, r *http.Request) {
 		if req.WSSSNI != nil {
 			wssCfg.SNI = strings.TrimSpace(*req.WSSSNI)
 		}
-		_ = saveWSSConfig(wssCfg)
+		_ = wss.Save(wssCfg)
 		if strings.HasPrefix(cfg.ActiveCarrier, "wss") {
-			_ = startWSSCarrier(wssCfg)
+			_ = wss.Start(wssCfg)
 		}
 		writeJSON(w, map[string]any{"status": "ok", "wss_port": cfg.WSSPort, "wss_sni": wssCfg.SNI, "active": cfg.ActiveCarrier})
 
@@ -484,8 +512,8 @@ func updateFrpcTransport(proto string) error {
 
 // wssConfigForCarrier enables the WSS carrier and applies the port from a
 // "wss:PORT" carrier, which used to be ignored (the old port stayed in use).
-func wssConfigForCarrier(t string) wssConfig {
-	c := loadWSSConfig()
+func wssConfigForCarrier(t string) wss.Config {
+	c := wss.Load()
 	c.Enabled = true
 	if ps, ok := strings.CutPrefix(strings.TrimSpace(t), "wss:"); ok {
 		if p, err := strconv.Atoi(ps); err == nil && p >= 1 && p <= 65535 {
@@ -555,8 +583,18 @@ func ensureFrpsUDPListeners() error {
 func carrierApplicable(t string) error {
 	t = strings.TrimSpace(t)
 	switch {
-	case t == "direct", strings.HasPrefix(t, "fou:"), t == "wss", strings.HasPrefix(t, "wss:"), isCarrier6(t):
+	case t == "direct", t == "wss", isCarrier6(t):
 		return nil
+	case strings.HasPrefix(t, "fou:"):
+		if p, err := strconv.Atoi(strings.TrimPrefix(t, "fou:")); err == nil && p >= 1 && p <= 65535 {
+			return nil
+		}
+		return fmt.Errorf("invalid FOU port in %q", t)
+	case strings.HasPrefix(t, "wss:"):
+		if p, err := strconv.Atoi(strings.TrimPrefix(t, "wss:")); err == nil && p >= 1 && p <= 65535 {
+			return nil
+		}
+		return fmt.Errorf("invalid WSS port in %q", t)
 	case strings.HasPrefix(t, "frp:"):
 		switch strings.TrimPrefix(t, "frp:") {
 		case "tcp", "kcp", "quic", "ws", "websocket", "wss":
@@ -585,10 +623,10 @@ func applyCarrierModeOpts(t string, o carrier6Opts) (string, error) {
 	cfg.SwitchCount++
 	if strings.HasPrefix(t, "wss") {
 		wssCfg := wssConfigForCarrier(t)
-		_ = saveWSSConfig(wssCfg)
-		_ = startWSSCarrier(wssCfg)
+		_ = wss.Save(wssCfg)
+		_ = wss.Start(wssCfg)
 	} else {
-		_ = stopWSSCarrier()
+		_ = wss.Stop()
 	}
 	_ = saveCarrierConfig(cfg)
 	if strings.HasPrefix(t, "frp:") {

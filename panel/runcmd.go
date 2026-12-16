@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -25,9 +26,19 @@ type quietKey struct{}
 var runner cmdRunner = execRunner
 
 // execRunner is the real implementation: combined output, or stdout only when
-// the context was built by runCmdTimeoutOut.
+// the context was built by runCmdTimeoutOut. Uses its own process group and a
+// bounded WaitDelay so timed-out grandchildren cannot hang stdout/stderr pipes.
 func execRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			return cmd.Process.Kill()
+		}
+		return nil
+	}
+	cmd.WaitDelay = 3 * time.Second
 	if ctx.Value(stdoutOnlyKey{}) != nil {
 		return cmd.Output()
 	}
@@ -117,7 +128,7 @@ func runCmdTimeoutCtx(ctx context.Context, timeout time.Duration, name string, a
 	out, err := runner(ctx, name, args...)
 	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
 	var exitErr *exec.ExitError
-	answer := errors.As(err, &exitErr) && exitIsAnswer(name, args, exitErr.ExitCode())
+	answer := errors.As(err, &exitErr) && (exitIsAnswer(name, args, exitErr.ExitCode()) || outputSaysAbsent(name, args, exitErr.ExitCode(), string(out)))
 	if answer {
 		recordExec(name, time.Since(start), nil, false)
 	} else {
@@ -141,6 +152,47 @@ func runCmdTimeoutCtx(ctx context.Context, timeout time.Duration, name string, a
 		}
 	}
 	return out, err
+}
+
+// outputSaysAbsent: the command looked for, or took away, something that is
+// not there, and says so. Every caller that needs to know reads the error
+// itself; logged, these were most of a healthy server's [CMD-ERROR] lines:
+// the cleanup at start probing chains this server never had (iptables-nft
+// 1.8.10 exits 2 for a missing chain, not 1), the hand-made tunnel check
+// (`ip link show pdtun`, `nft list table ip pdtun`) every few minutes, and a
+// link's teardown finding its unit, table or device already gone. Anything
+// else, such as a syntax error or the xtables lock, is still logged.
+func outputSaysAbsent(name string, args []string, code int, out string) bool {
+	has := func(xs ...string) bool {
+		for _, a := range args {
+			for _, x := range xs {
+				if a == x {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	says := func(xs ...string) bool {
+		for _, x := range xs {
+			if strings.Contains(out, x) {
+				return true
+			}
+		}
+		return false
+	}
+	switch name {
+	case "iptables", "ip6tables":
+		return (code == 1 || code == 2) && has("-D", "-F", "-X", "-C", "-L", "-S", "-Z", "--delete", "--flush", "--delete-chain", "--check", "--list", "--list-rules") &&
+			says("does not exist", "No chain/target/match by that name", "does a matching rule exist")
+	case "ip":
+		return code == 1 && has("show", "del", "delete") && says("does not exist", "Cannot find device")
+	case "nft":
+		return code == 1 && len(args) > 0 && (args[0] == "list" || args[0] == "delete" || args[0] == "flush") && says("No such file or directory")
+	case "systemctl":
+		return len(args) > 0 && (args[0] == "disable" || args[0] == "stop" || args[0] == "reset-failed") && says("does not exist", "not loaded")
+	}
+	return false
 }
 
 // exitIsAnswer reports whether a non-zero exit of this command is its answer

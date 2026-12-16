@@ -7,3 +7,9 @@ build/
 *.key
 *.license
 /hashem-fork-keys/
+
+# local tooling / generated output
+.DS_Store
+graphify-out/
+.claude/worktrees/
+.claude/settings.local.json

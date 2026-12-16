@@ -130,12 +130,18 @@ type g6PeerInfo struct {
 	Keys      []int    `json:"keys"` // GRE keys in use
 	Nets      []string `json:"nets"` // inner addresses and networks in use
 	Manual    g6Manual `json:"manual"`
+	// Features this panel can run for a link ("frp": FRP inside the link,
+	// its binaries installed); absent on panels older than it.
+	Features []string `json:"features,omitempty"`
 }
 
 func localG6Info() g6PeerInfo {
 	man := detectG6Manual()
-	in := g6PeerInfo{Version: panelVersion, PublicIP6: detectPublicIP6(), PublicIP4: savedPublicIP(), PanelPort: cfg.Port, Manual: man,
+	in := g6PeerInfo{Version: panelVersion, PublicIP6: g6PickLocal6Cached(), PublicIP4: savedPublicIP(), PanelPort: cfg.Port, Manual: man,
 		Nets: g6UsedNets(0, man)}
+	if g6FRPReady() {
+		in.Features = append(in.Features, g6FeatureFRP, g6FeatureFRPNoMux)
+	}
 	for _, l := range loadG6().Links {
 		in.IDs = append(in.IDs, l.ID)
 	}
@@ -453,12 +459,20 @@ func handleG6PeerEcho(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"port": port, "seconds": req.Seconds})
 }
 
-var g6EchoMu sync.Mutex
+var (
+	g6EchoMu     sync.Mutex
+	g6EchoActive int
+)
+
+const g6EchoMaxActive = 4
 
 // g6StartEcho listens on one port for TCP and UDP (both families) and echoes.
 var g6StartEcho = func(d time.Duration) (int, error) {
 	g6EchoMu.Lock()
 	defer g6EchoMu.Unlock()
+	if g6EchoActive >= g6EchoMaxActive {
+		return 0, errors.New("too many echo tests running already: wait a moment")
+	}
 	for try := 0; try < 20; try++ {
 		tl, err := net.Listen("tcp", ":0")
 		if err != nil {
@@ -471,7 +485,15 @@ var g6StartEcho = func(d time.Duration) (int, error) {
 			continue
 		}
 		undo := g6UFWTemp(port)
-		go g6EchoServe(tl, ul, d, undo)
+		g6EchoActive++
+		go g6EchoServe(tl, ul, d, func() {
+			undo()
+			g6EchoMu.Lock()
+			if g6EchoActive > 0 {
+				g6EchoActive--
+			}
+			g6EchoMu.Unlock()
+		})
 		return port, nil
 	}
 	return 0, errors.New("no free port for the echo test")
@@ -496,27 +518,34 @@ func g6EchoServe(tl net.Listener, ul net.PacketConn, d time.Duration, undo func(
 			_, _ = ul.WriteTo(buf[:n], addr)
 		}
 	}()
+	sem := make(chan struct{}, 32)
 	for {
 		c, err := tl.Accept()
 		if err != nil {
 			return
 		}
-		go func(c net.Conn) {
-			defer c.Close()
-			_ = c.SetDeadline(deadline)
-			buf := make([]byte, 4096)
-			for {
-				n, err := c.Read(buf)
-				if n > 0 {
-					if _, werr := c.Write(buf[:n]); werr != nil {
+		select {
+		case sem <- struct{}{}:
+			go func(c net.Conn) {
+				defer func() { <-sem }()
+				defer c.Close()
+				_ = c.SetDeadline(deadline)
+				buf := make([]byte, 4096)
+				for {
+					n, err := c.Read(buf)
+					if n > 0 {
+						if _, werr := c.Write(buf[:n]); werr != nil {
+							return
+						}
+					}
+					if err != nil {
 						return
 					}
 				}
-				if err != nil {
-					return
-				}
-			}
-		}(c)
+			}(c)
+		default:
+			_ = c.Close()
+		}
 	}
 }
 
@@ -552,13 +581,15 @@ type g6DataResult struct {
 }
 
 // g6DataTest sends size random bytes to host:port and expects them back.
-var g6DataTest = func(proto, host string, port, size int, timeout time.Duration) (float64, error) {
+var g6DataTest = func(src, proto, host string, port, size int, timeout time.Duration) (float64, error) {
 	payload := make([]byte, size)
 	for i := range payload {
 		payload[i] = byte('a' + i%26)
 	}
 	start := time.Now()
-	c, err := net.DialTimeout(proto, hostPort(host, port), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	c, err := g6Dial(ctx, proto, hostPort(host, port), src, timeout)
 	if err != nil {
 		return 0, err
 	}
@@ -600,7 +631,8 @@ var g6DataTest = func(proto, host string, port, size int, timeout time.Duration)
 }
 
 // g6RunDataTests sends 64 and 1200 bytes over TCP and UDP to each target.
-func g6RunDataTests(targets map[string]string, port int) []g6DataResult {
+// src6 is the source for the IPv6 target (the link's own address).
+func g6RunDataTests(targets map[string]string, port int, src6 string) []g6DataResult {
 	var out []g6DataResult
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -613,7 +645,11 @@ func g6RunDataTests(targets map[string]string, port int) []g6DataResult {
 				wg.Add(1)
 				go func(fam, host, proto string, size int) {
 					defer wg.Done()
-					ms, err := g6DataTest(proto, host, port, size, 4*time.Second)
+					src := ""
+					if fam == "ipv6" {
+						src = src6
+					}
+					ms, err := g6DataTest(src, proto, host, port, size, 4*time.Second)
 					r := g6DataResult{Family: fam, Proto: proto, Size: size, OK: err == nil, Ms: rttRound(ms)}
 					if err != nil {
 						r.Error = g6ShortErr(err)
@@ -689,6 +725,10 @@ var g6CallFn = g6CallReal
 
 func g6ViaLink(l g6Link) g6Via {
 	return func(method, path string, payload any, timeout time.Duration) ([]byte, error) {
+		// the link's address may have been healed since this was made
+		if cur, ok := g6Get(l.ID); ok && cur.Token == l.Token && cur.Local6 != "" {
+			l.Local6 = cur.Local6
+		}
 		return g6CallFn(l, method, path, payload, timeout)
 	}
 }
@@ -724,7 +764,9 @@ func g6CallReal(l g6Link, method, path string, payload any, timeout time.Duratio
 			return nil, err
 		}
 	}
-	tr := &http.Transport{DialContext: (&net.Dialer{Timeout: peerDialTimeout}).DialContext}
+	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return g6Dial(ctx, network, addr, l.Local6, peerDialTimeout)
+	}}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Timeout: timeout, Transport: tr,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

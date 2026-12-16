@@ -509,7 +509,15 @@ func nodeServeHello(nc *nodeConn, f nodeFrame, key, addr string) {
 			break
 		}
 		if fr.T == "ask" { // the node asks for a peer call to be passed on (node_peer.go)
-			go nodeServeAsk(s, fr)
+			select {
+			case s.asks <- struct{}{}:
+				go func(f nodeFrame) {
+					defer func() { <-s.asks }()
+					nodeServeAsk(s, f)
+				}(fr)
+			default:
+				_ = s.conn.send(nodeFrame{T: "ans", ID: fr.ID, Err: "the central is busy with this node's requests: try again in a moment"})
+			}
 			continue
 		}
 		if fr.T != "res" && fr.T != "part" {
@@ -955,6 +963,12 @@ func nodeHandleReq(f nodeFrame) (json.RawMessage, error) {
 		return nodeServeHTTP(f.Body)
 	case "peer":
 		return nodePeerServe(f.Body)
+	case "jafar.probe":
+		return nodeJafarProbe(f.Body)
+	case "jafar.respond":
+		return nodeJafarRespond(f.Body)
+	case "jafar.probe_push":
+		return nodeJafarProbePush(f.Body)
 	}
 	return nil, fmt.Errorf("this node (%s) does not know %q: update it", panelVersion, f.Method)
 }

@@ -16,9 +16,12 @@ package main
 // its own route that it can reach the provider and says so in its answer, so
 // the controller shows which hubs could take over.
 //
-// A follower does not rely on a message to stop: when its controller is
-// unlinked, or answers with a heartbeat that no longer controls the record
-// (turned off, or another hub took over), it lets the settings go itself.
+// A follower does not rely on a message to stop: when its controller answers
+// with a heartbeat that no longer controls the record (turned off, or another
+// hub took over), it lets the settings go itself. When the controller is
+// unlinked or has been silent for dnsPromoteAfter, one follower (the writer
+// rule picks it) takes control with newer settings, and the others and the
+// old controller, if it comes back, follow it.
 
 import (
 	"context"
@@ -335,7 +338,12 @@ func dnsTakeSettings(from HubPeer, p dnsPush) dnsConfAns {
 		if dnsIsController(*x) && x.DNS.Enabled && x.DNS.Version >= p.Version {
 			return errDNSNewer
 		}
-		if !validDNSName(p.Name) || (p.Provider != "webhook" && p.Token == "") || (p.Provider == "webhook" && !validWebhookURL(p.URL)) {
+		// a hub that took over from this one while it was away has newer
+		// settings: a controller that comes back does not take its followers back
+		if x.DNS.ManagedBy != "" && x.DNS.ManagedBy != from.ID && x.DNS.Enabled && x.DNS.Version > p.Version {
+			return errDNSNewer
+		}
+		if !validDNSName(p.Name) || (p.Provider != "webhook" && p.Token == "") || (p.Provider == "webhook" && (strings.TrimSpace(p.URL) == "" || !validWebhookURL(p.URL))) {
 			return fmt.Errorf("the settings are incomplete")
 		}
 		d.Enabled, d.Master = true, false
@@ -409,41 +417,109 @@ var (
 	dnsFollowMargin = 2*meshEvery + 3*time.Second
 )
 
-// dnsFollowerCheck: a follower stops by itself when its controller is gone
-// (unlinked) or answers but no longer controls the record.
+// dnsFollowerCheck: a follower stops by itself when its controller answers
+// but no longer controls the record (turned off or handed over). When the
+// controller is gone (unlinked, or silent for dnsPromoteAfter) one follower
+// takes control instead, so DNS failover never stops with its controller.
 func dnsFollowerCheck(c ClusterConfig) {
 	ctl := c.DNS.ManagedBy
 	if ctl == "" {
 		return
 	}
-	why := ""
 	linked := false
 	for _, h := range c.Hubs {
 		linked = linked || h.ID == ctl
 	}
-	if !linked {
-		why = "the hub that controlled it is no longer linked"
-	} else {
+	if linked {
 		dnsTookMu.Lock()
 		fresh := dnsTookAt.Add(dnsFollowMargin)
 		dnsTookMu.Unlock()
+		off := false
 		meshMu.Lock()
 		if st := meshState[ctl]; st != nil && st.Up && st.Beat.DNSBy != ctl && st.LastSeen.After(fresh) {
-			why = "the hub that controlled it turned it off or handed it over"
+			off = true
 		}
 		meshMu.Unlock()
+		if off {
+			name := c.DNS.ManagedName
+			_, _ = updateClusterConfig(func(x *ClusterConfig) error {
+				if x.DNS.ManagedBy == ctl {
+					dnsRelease(&x.DNS)
+				}
+				return nil
+			})
+			clusterEventf("info", "DNS failover: off on this hub too (the hub that controlled it turned it off or handed it over: %s).", name)
+			return
+		}
 	}
-	if why == "" {
+	// The controller was unlinked, or has not answered for dnsPromoteAfter:
+	// DNS failover goes on. One follower takes control (the same rule picks
+	// the same one on every hub); the others follow it once it sends them its
+	// settings. Its settings are newer, so the old controller follows it too
+	// if it comes back.
+	why := ""
+	if !linked {
+		why = "the hub that controlled it is no longer linked"
+	} else if dnsCtlSilentFor(ctl) >= dnsPromoteAfter {
+		why = "the hub that controlled it has not answered for " + dnsPromoteAfter.String()
+	}
+	if why == "" || !dnsReady(c.DNS) || dnsPromotePick(c, ctl) != c.NodeID {
 		return
 	}
 	name := c.DNS.ManagedName
+	promoted := false
 	_, _ = updateClusterConfig(func(x *ClusterConfig) error {
-		if x.DNS.ManagedBy == ctl {
-			dnsRelease(&x.DNS)
+		if x.DNS.ManagedBy != ctl {
+			return nil
 		}
+		x.DNS.ManagedBy, x.DNS.ManagedName = "", ""
+		x.DNS.Master = true
+		x.DNS.Version = max(time.Now().UnixMilli(), x.DNS.Version+1)
+		promoted = true
 		return nil
 	})
-	clusterEventf("info", "DNS failover: off on this hub too (%s: %s).", why, name)
+	if promoted {
+		clusterEventf("warn", "DNS failover: this hub controls it now (%s: %s). Its settings, shares and the domain stay as they were.", why, name)
+		dnsWake()
+	}
+}
+
+// dnsPromoteAfter is how long the controller must be silent before a follower
+// takes control of the settings (the record itself moves to another writer
+// after dnsTakeoverAfter already).
+var dnsPromoteAfter = 5 * time.Minute
+
+// dnsCtlSilentFor is how long hub ctl has not answered this hub's heartbeats:
+// since it was last seen, or since this panel started when it never was.
+func dnsCtlSilentFor(ctl string) time.Duration {
+	meshMu.Lock()
+	defer meshMu.Unlock()
+	st := meshState[ctl]
+	switch {
+	case st != nil && st.Up:
+		return 0
+	case st != nil && !st.LastSeen.IsZero():
+		return time.Since(st.LastSeen)
+	}
+	return panelUptime()
+}
+
+// dnsPromotePick is the follower of ctl that takes control: of this hub and
+// the linked hubs that answer and follow ctl too, the one the writer rule
+// picks (one that can reach the provider first, then the lowest id).
+func dnsPromotePick(c ClusterConfig, ctl string) string {
+	cs := []dnsCand{{ID: c.NodeID, NoReach: dnsReachDown(c.DNS)}}
+	meshMu.Lock()
+	for _, h := range c.Hubs {
+		if h.ID == ctl {
+			continue
+		}
+		if st := meshState[h.ID]; st != nil && st.Up && st.Beat.DNSBy == ctl {
+			cs = append(cs, dnsCand{ID: h.ID, NoReach: st.Beat.DNSDown})
+		}
+	}
+	meshMu.Unlock()
+	return dnsPickWriter(cs)
 }
 
 func dnsManagedLabel(c ClusterConfig) string {
@@ -462,11 +538,10 @@ func dnsManagedLabel(c ClusterConfig) string {
 
 var dnsPortsCache struct {
 	sync.Mutex
-	at      time.Time
-	busy    bool
-	mine    []int
-	hubs    map[string][]int // nil: not known
-	tunnels map[string]int   // how many tunnels the hub has
+	at   time.Time
+	busy bool
+	mine []int
+	hubs map[string][]int // nil: not known
 }
 
 // dnsPortsGo runs the background refresh (tests run it in place, so it never

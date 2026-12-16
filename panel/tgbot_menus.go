@@ -191,7 +191,7 @@ func tgOnButton(c tgBotConfig, usr *tgBotUser, chat int64, data string) tgScreen
 		return tgTunnel(c, usr, id)
 	case "tr", "tg", "tp", "tn", "tx":
 		return tgTunnelAction(c, usr, key, id)
-	case "hb", "xl", "bl", "sp":
+	case "hb", "xl", "bl", "sp", "g6":
 		return tgOtherTunnel(c, usr, data)
 	case "xs", "xp":
 		return tgXrayAction(c, usr, key, id)
@@ -567,20 +567,21 @@ func tgAutopilot(c tgBotConfig, usr *tgBotUser, arg string) tgScreen {
 		} `json:"config"`
 		Licensed bool `json:"licensed"`
 		Tunnels  []struct {
-			Name    string `json:"name"`
-			State   string `json:"state"`
-			Skipped bool   `json:"skipped"`
-			CanSwap bool   `json:"can_swap"`
-			Carrier string `json:"carrier"`
-			Running bool   `json:"running"`
-			Step    string `json:"step"`
-			Waiting string `json:"waiting"`
+			Name     string `json:"name"`
+			State    string `json:"state"`
+			Skipped  bool   `json:"skipped"`
+			CanSwap  bool   `json:"can_swap"`
+			Carrier  string `json:"carrier"`
+			Running  bool   `json:"running"`
+			Step     int    `json:"step"`
+			Progress string `json:"progress"`
+			Waiting  string `json:"waiting"`
 		} `json:"tunnels"`
 		Events []struct {
-			At     string `json:"at"`
-			Kind   string `json:"kind"`
-			Tunnel string `json:"tunnel"`
-			Detail string `json:"detail"`
+			At   string `json:"at"`
+			Kind string `json:"kind"`
+			Name string `json:"name"`
+			Text string `json:"text"`
 		} `json:"events"`
 		Switched int `json:"switched_day"`
 		Failed   int `json:"failed_day"`
@@ -600,7 +601,11 @@ func tgAutopilot(c tgBotConfig, usr *tgBotUser, arg string) tgScreen {
 		fmt.Fprintf(&b, "%s %s · %s", tgStateIcon(t.State), t.Name, t.Carrier)
 		switch {
 		case t.Running:
-			fmt.Fprintf(&b, " · ⏳ %s", t.Step)
+			label := t.Progress
+			if label == "" && t.Step > 0 {
+				label = fmt.Sprintf("step %d", t.Step)
+			}
+			fmt.Fprintf(&b, " · ⏳ %s", label)
 		case t.Skipped:
 			b.WriteString(tgT(c, " · کنار گذاشته", " · skipped"))
 		case !t.CanSwap:
@@ -617,7 +622,7 @@ func tgAutopilot(c tgBotConfig, usr *tgBotUser, arg string) tgScreen {
 		if i >= 5 {
 			break
 		}
-		fmt.Fprintf(&b, "• %s %s %s %s\n", tgShortTime(e.At), e.Kind, e.Tunnel, tgCut(e.Detail, 120))
+		fmt.Fprintf(&b, "• %s %s %s %s\n", tgShortTime(e.At), e.Kind, e.Name, tgCut(e.Text, 120))
 	}
 	keys := [][]tgBtn{}
 	if usr.admin() {
@@ -992,11 +997,32 @@ func tgTools(c tgBotConfig, usr *tgBotUser, arg string) tgScreen {
 		}
 		return tgGenericPost(c, usr, "🧪 Tunnel health", "/api/tunnel-health/run", map[string]any{}, "to")
 	case "adv":
+		if !usr.admin() {
+			return tgScreen{Text: tgT(c, "⛔ فقط ادمین.", "⛔ Admins only."), Keys: back}
+		}
 		return tgGeneric(c, usr, "💡 Carrier advice", "/api/carrier/advice")
 	case "lim":
+		if !usr.admin() {
+			return tgScreen{Text: tgT(c, "⛔ فقط ادمین.", "⛔ Admins only."), Keys: back}
+		}
 		return tgGeneric(c, usr, "🚦 Limits", "/api/limits")
 	case "sp":
+		if !usr.admin() {
+			return tgScreen{Text: tgT(c, "⛔ فقط ادمین.", "⛔ Admins only."), Keys: back}
+		}
 		return tgGeneric(c, usr, "🛰 Sentinel", "/api/sentinel")
+	case "jf":
+		return tgJafarMenu(c, usr, "")
+	case "jf_apply_ask":
+		if !usr.admin() {
+			return tgScreen{Text: tgT(c, "⛔ فقط ادمین.", "⛔ Admins only."), Keys: back}
+		}
+		return tgJafarMenu(c, usr, "ask")
+	case "jf_apply_ok":
+		if !usr.admin() {
+			return tgScreen{Text: tgT(c, "⛔ فقط ادمین.", "⛔ Admins only."), Keys: back}
+		}
+		return tgJafarMenu(c, usr, "apply")
 	}
 	keys := [][]tgBtn{}
 	if usr.admin() {
@@ -1007,7 +1033,7 @@ func tgTools(c tgBotConfig, usr *tgBotUser, arg string) tgScreen {
 	if usr.admin() {
 		keys = append(keys,
 			[]tgBtn{{Text: tgT(c, "💡 پیشنهاد حامل", "💡 Carrier advice"), Data: "to:adv"}, {Text: tgT(c, "🚦 محدودیت‌ها", "🚦 Limits"), Data: "to:lim"}},
-			[]tgBtn{{Text: "🛰 Sentinel", Data: "to:sp"}})
+			[]tgBtn{{Text: "🛰 Sentinel", Data: "to:sp"}, {Text: "👓 Jafar", Data: "to:jf"}})
 	}
 	keys = append(keys, tgBack(c, "m"))
 	return tgScreen{Text: tgT(c, "🛠 ابزارها:\nبرای هر کار دیگری از /api استفاده کنید (راهنما: /help).", "🛠 Tools:\nFor anything else use /api (see /help)."), Keys: keys}

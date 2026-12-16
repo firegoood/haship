@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -267,11 +268,7 @@ func saveClusterConfig(c ClusterConfig) error {
 	if err != nil {
 		return err
 	}
-	tmp := clusterConfigFile() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, clusterConfigFile()); err != nil {
+	if err := writeFile0600(clusterConfigFile(), data); err != nil {
 		return err
 	}
 	saved := cloneClusterConfig(c)
@@ -346,10 +343,7 @@ func clusterEventf(level, f string, a ...any) {
 		clusterEvs = clusterEvs[len(clusterEvs)-clusterEvMax:]
 	}
 	if data, err := json.Marshal(clusterEvs); err == nil {
-		tmp := clusterEventsFile() + ".tmp"
-		if os.WriteFile(tmp, data, 0o600) == nil {
-			_ = os.Rename(tmp, clusterEventsFile())
-		}
+		_ = writeFile0600(clusterEventsFile(), data)
 	}
 }
 
@@ -637,6 +631,9 @@ type clusterRuntime struct {
 	members   map[string]map[int]lbMemberInfo
 	icmpOK    bool
 	ticks     uint64
+	// gone: since when a pool member's tunnel is missing from the snapshot
+	// (lbPruneGone removes it after lbGoneAfter).
+	gone map[int]time.Time
 }
 
 var clusterRT = newClusterRuntime()
@@ -644,7 +641,7 @@ var clusterRT = newClusterRuntime()
 func newClusterRuntime() *clusterRuntime {
 	return &clusterRuntime{links: map[int]*lbLinkRT{}, pools: map[string]*lbPoolRT{}, plans: map[string]lbPoolPlan{},
 		poolState: map[string]string{}, bindErr: map[string]string{}, targeted: map[string]map[int]bool{},
-		members: map[string]map[int]lbMemberInfo{}}
+		members: map[string]map[int]lbMemberInfo{}, gone: map[int]time.Time{}}
 }
 
 // lbLinkView is a link as the API shows it.
@@ -714,7 +711,8 @@ var (
 func clusterTick(now time.Time) (idle bool) {
 	cfg := loadClusterConfig()
 	rt := clusterRT
-	links := lbLinksFrom(lbSnapshot())
+	snap := lbSnapshot()
+	links := lbLinksFrom(snap)
 	rt.mu.Lock()
 	idle = len(cfg.Pools) == 0 && rt.rules == "" && !rt.hadAddrs && !fileExists(lbBindsFile()) && !fileExists(lbRulesFile())
 	if idle {
@@ -725,6 +723,16 @@ func clusterTick(now time.Time) (idle bool) {
 	rt.mu.Unlock()
 	socks := readSockets()
 	listen := lbListening(socks)
+
+	// Members whose tunnel was removed (Danger Zone, Remove Tunnel) leave.
+	if gone := lbPruneGone(rt, cfg, snap, now); len(gone) > 0 {
+		n, err := updateClusterConfig(func(x *ClusterConfig) error { lbDropMembers(x, gone, true); return nil })
+		if err != nil {
+			clusterEventf("error", "Cannot save cluster.json: %v", err)
+		} else {
+			cfg = n
+		}
+	}
 
 	// Links whose ports include a pool port join that pool by themselves.
 	if lbAutoJoin(&cfg, links, false) {
@@ -830,8 +838,12 @@ func clusterTick(now time.Time) (idle bool) {
 	}
 	if checkBinds {
 		rt.bindAt = now
-		if len(addrs) > 0 || rt.hadAddrs || !rt.addrsSeen {
-			if err := lbAddrs(addrs); err != nil {
+		needAddrs := len(addrs) > 0 || rt.hadAddrs || !rt.addrsSeen
+		if needAddrs {
+			rt.mu.Unlock()
+			err := lbAddrs(addrs)
+			rt.mu.Lock()
+			if err != nil {
 				clusterEventf("error", "Private addresses: %v", err)
 			}
 			rt.hadAddrs, rt.addrsSeen = len(addrs) > 0, true
@@ -842,7 +854,9 @@ func clusterTick(now time.Time) (idle bool) {
 		isBound := lbIsBound(l.Svc, l.Addr)
 		switch {
 		case checkBinds && member[l.ID] && !isBound:
+			rt.mu.Unlock()
 			changed, err := lbBind(l.Svc, l.Addr)
+			rt.mu.Lock()
 			if err != nil {
 				rt.bindErr[l.Svc] = err.Error()
 				clusterEventf("error", "%s: cannot move its ports behind the cluster: %v", lbLinkName(l), err)
@@ -854,7 +868,10 @@ func clusterTick(now time.Time) (idle bool) {
 				}
 			}
 		case checkBinds && !member[l.ID] && isBound:
-			if _, err := lbBind(l.Svc, ""); err != nil {
+			rt.mu.Unlock()
+			_, err := lbBind(l.Svc, "")
+			rt.mu.Lock()
+			if err != nil {
 				rt.bindErr[l.Svc] = err.Error()
 				clusterEventf("error", "%s: cannot give its ports back: %v", lbLinkName(l), err)
 			} else {
@@ -962,16 +979,24 @@ func clusterTick(now time.Time) (idle bool) {
 	rt.pass = plan.Pass
 
 	// Apply when something changed, and re-check the hooks now and then.
+	// Release rt.mu across iptables-restore/iptables so /_hc/beat never stalls.
 	active := len(cfg.Pools) > 0 || len(addrByLink) > 0
 	switch {
 	case !active && (rt.rules != "" || fileExists(lbRulesFile())):
-		lbClear(rt.chains)
+		chains := append([]string(nil), rt.chains...)
+		rt.mu.Unlock()
+		lbClear(chains)
+		rt.mu.Lock()
 		rt.rules, rt.chains, rt.applyErr = "", nil, ""
 		clusterEventf("info", "No pools left: cluster rules removed.")
 	case active:
 		text := lbRulesText(plan)
 		if text != rt.rules || now.Sub(rt.hooksAt) >= 30*time.Second {
-			if err := lbApply(text, rt.chains); err != nil {
+			chains := append([]string(nil), rt.chains...)
+			rt.mu.Unlock()
+			err := lbApply(text, chains)
+			rt.mu.Lock()
+			if err != nil {
 				if rt.applyErr != err.Error() {
 					clusterEventf("error", "Cannot apply the cluster rules: %v", err)
 				}
@@ -1150,6 +1175,82 @@ func lbAutoJoin(c *ClusterConfig, links []lbLink, say bool) bool {
 	return changed
 }
 
+// lbGoneAfter: how long a member's tunnel must be missing from the snapshot
+// before the member is removed from its pools (a snapshot taken while a
+// tunnel is rewritten may miss it for a moment).
+var lbGoneAfter = 2 * time.Minute
+
+// lbPruneGone lists the members whose tunnel is no longer on this server:
+// missing from every snapshot for lbGoneAfter. Without a fresh snapshot
+// nothing is pruned.
+func lbPruneGone(rt *clusterRuntime, c ClusterConfig, s *HubSnapshot, now time.Time) []int {
+	if s == nil || s.AgeMs() < 0 {
+		return nil
+	}
+	have := map[int]bool{}
+	for _, l := range s.All() {
+		have[l.ID] = true
+	}
+	want := map[int]bool{}
+	for _, p := range c.Pools {
+		for _, m := range p.Members {
+			want[m.Link] = true
+		}
+		for _, id := range p.Excluded {
+			want[id] = true
+		}
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	var out []int
+	for id := range rt.gone {
+		if !want[id] || have[id] {
+			delete(rt.gone, id)
+		}
+	}
+	for id := range want {
+		if have[id] {
+			continue
+		}
+		since, ok := rt.gone[id]
+		if !ok {
+			rt.gone[id] = now
+			continue
+		}
+		if now.Sub(since) >= lbGoneAfter {
+			out = append(out, id)
+			delete(rt.gone, id)
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
+// lbDropMembers removes the links ids from every pool (members and exclusions).
+func lbDropMembers(c *ClusterConfig, ids []int, say bool) {
+	for i := range c.Pools {
+		p := &c.Pools[i]
+		kept := p.Members[:0]
+		for _, m := range p.Members {
+			if slices.Contains(ids, m.Link) {
+				if say {
+					clusterEventf("info", "Link %d left %s: its tunnel was removed from this server.", m.Link, poolLabel(*p))
+				}
+				continue
+			}
+			kept = append(kept, m)
+		}
+		p.Members = kept
+		ex := p.Excluded[:0]
+		for _, id := range p.Excluded {
+			if !slices.Contains(ids, id) {
+				ex = append(ex, id)
+			}
+		}
+		p.Excluded = ex
+	}
+}
+
 func nextPriority(p LBPool) int {
 	n := 0
 	for _, m := range p.Members {
@@ -1207,9 +1308,12 @@ func handleClusterStatus(w http.ResponseWriter, r *http.Request) {
 	// dnsView describes this hub (meshSelfBeat), which takes clusterRT.mu itself:
 	// built before this handler holds it, or the status request never returns.
 	dns := dnsView(cfg)
+	joined := joinedHubsView()
 	// every tunnel of this hub with its traffic, pool or not (the map draws
 	// a line as soon as a tunnel is up)
-	tunnels := meshLinksOf(lbSnapshot())
+	snap := lbSnapshot()
+	tunnels := meshLinksOf(snap)
+	g6 := g6ClusterLinks(snap)
 	rt := clusterRT
 	rt.mu.Lock()
 	links := append([]lbLinkView(nil), rt.view...)
@@ -1261,7 +1365,8 @@ func handleClusterStatus(w http.ResponseWriter, r *http.Request) {
 		"events":      clusterEvents(60),
 		"hubs":        meshView(cfg),
 		"dns":         dns,
-		"joined_hubs": joinedHubsView(),
+		"joined_hubs": joined,
+		"g6":          g6,
 	}
 	if !rt.appliedAt.IsZero() {
 		resp["applied_at"] = rt.appliedAt.Format("2006-01-02 15:04:05")
@@ -1440,8 +1545,8 @@ func handleClusterPool(w http.ResponseWriter, r *http.Request) {
 		p.Mode = lbFailover
 	}
 	p.Name = strings.TrimSpace(p.Name)
-	if len(p.Name) > 40 {
-		p.Name = p.Name[:40]
+	if r := []rune(p.Name); len(r) > 40 {
+		p.Name = string(r[:40])
 	}
 	p.Check = strings.ToLower(strings.TrimSpace(p.Check))
 	if p.Check == "off" || p.Check == "none" {
@@ -1865,6 +1970,15 @@ func cliCluster(args []string) int {
 		}
 		fmt.Printf("[OK] Linked with hub %s (%s).\n", h.Name, h.PublicIP)
 		return 0
+	case "leave": // no license needed: leaving always works
+		if err := meshLeave(); err != nil {
+			fmt.Println("[!]", err)
+			return 1
+		}
+		lbClearRules(lbChainsIn(readFileString(lbRulesFile())))
+		_ = lbEnsureAddrs(nil)
+		fmt.Printf("[OK] This hub left its cluster: %d linked hub(s) were told, %d pool(s) and DNS failover were removed here.\n", len(cfg.Hubs), len(cfg.Pools))
+		return 0
 	case "remove-hub":
 		if len(args) < 2 {
 			fmt.Println("Usage: gre-panel cluster remove-hub <id>")
@@ -1877,7 +1991,7 @@ func cliCluster(args []string) int {
 		fmt.Println("[OK] Hub removed.")
 		return 0
 	}
-	fmt.Println("Usage: gre-panel cluster [status | pool add|set|rm|mode|enable|disable|failback | member add|rm|drain|resume|set | rules | events | join-code | add-hub CODE | remove-hub ID | reset]")
+	fmt.Println("Usage: gre-panel cluster [status | pool add|set|rm|mode|enable|disable|failback | member add|rm|drain|resume|set | rules | events | join-code | add-hub CODE | remove-hub ID | leave | reset]")
 	return 1
 }
 

@@ -148,6 +148,34 @@ func getTrustedPublicKeys() [][]byte {
 
 // verifyLicenseKey checks the token format, signature, expiry, and machine-hash.
 func verifyLicenseKey(token string) (*LicensePayload, error) {
+	payload, err := decodeLicenseKey(token)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().Unix()
+	if payload.ExpiresAt > 0 && now > payload.ExpiresAt {
+		return nil, fmt.Errorf("license expired on %s", time.Unix(payload.ExpiresAt, 0).UTC().Format("2006-01-02 15:04:05 UTC"))
+	}
+
+	if !licenseForThisMachine(payload) {
+		return nil, fmt.Errorf("license locked to machine %s, this server is %s", payload.MachineHash, getMachineHash())
+	}
+
+	if err := licenseStatusDenies(token); err != nil {
+		return nil, err
+	}
+
+	return payload, nil
+}
+
+func licenseForThisMachine(p *LicensePayload) bool {
+	return p.MachineHash == "" || p.MachineHash == "*" || strings.EqualFold(p.MachineHash, getMachineHash())
+}
+
+// decodeLicenseKey checks the format and the author's signature only: no
+// expiry, machine or service statement (verifyLicenseKey adds those).
+func decodeLicenseKey(token string) (*LicensePayload, error) {
 	token = strings.TrimSpace(token)
 	parts := strings.Split(token, ".")
 	if len(parts) != 2 {
@@ -195,19 +223,6 @@ func verifyLicenseKey(token string) (*LicensePayload, error) {
 	if err := json.Unmarshal(payloadBytes, &payload); err != nil {
 		return nil, fmt.Errorf("corrupt license payload: %w", err)
 	}
-
-	now := time.Now().Unix()
-	if payload.ExpiresAt > 0 && now > payload.ExpiresAt {
-		return nil, fmt.Errorf("license expired on %s", time.Unix(payload.ExpiresAt, 0).UTC().Format("2006-01-02 15:04:05 UTC"))
-	}
-
-	mHash := getMachineHash()
-	if payload.MachineHash != "" && payload.MachineHash != "*" {
-		if !strings.EqualFold(payload.MachineHash, mHash) {
-			return nil, fmt.Errorf("license locked to machine %s, this server is %s", payload.MachineHash, mHash)
-		}
-	}
-
 	return &payload, nil
 }
 
@@ -297,10 +312,11 @@ const (
 	proCustomers   = "customers"
 	proAutopilot   = "autopilot"
 	proTelegramBot = "telegram_bot"
-	proG6Fwd       = "g6fwd" // IPv6 GRE Forward (g6fwd*.go)
+	proG6Fwd       = "g6fwd"        // IPv6 GRE Forward (g6fwd*.go)
+	proMultiTunnel = "multi_tunnel" // free: one tunnel; a second one needs a license (setup.go add-peer, cli_add_peer)
 )
 
-var proFeatures = []string{proPathTest, proBackhaul, proDiagnostics, proPerformance, proWatchdog, proBenchmark, proSpoof, proXray, proLimits, proCustomers, proAutopilot, proTelegramBot, proG6Fwd}
+var proFeatures = []string{proPathTest, proBackhaul, proDiagnostics, proPerformance, proWatchdog, proBenchmark, proSpoof, proXray, proLimits, proCustomers, proAutopilot, proTelegramBot, proG6Fwd, proMultiTunnel}
 
 func hasPro(feature string) bool {
 	if HasFeature(feature) || HasFeature("bagher") || HasFeature("frp_ssh") {
@@ -366,6 +382,9 @@ func handleLicenseGet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if st := readLicenseLock(); st.Reason != "" {
+		res["lock"] = st
+	}
 	writeJSON(w, res)
 }
 
@@ -495,6 +514,7 @@ func handleLicensePost(w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimSpace(req.Key)
 	if key == "" {
 		deactivateLicense()
+		licenseLockCheck()
 		writeJSON(w, map[string]any{"status": "deactivated"})
 		return
 	}
@@ -521,6 +541,7 @@ func handleLicensePost(w http.ResponseWriter, r *http.Request) {
 	activeLicenseMu.Lock()
 	activeLicense = payload
 	activeLicenseMu.Unlock()
+	licenseLockCheck() // a valid license lifts the lock before the page reloads
 
 	writeJSON(w, map[string]any{
 		"status":     "ok",

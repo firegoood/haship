@@ -55,7 +55,10 @@ func handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&req)
 	}
-	res, code, err := panelUpdate(req.Tag, cfg.Username, ClientIP(r))
+	mu.Lock()
+	user := cfg.Username
+	mu.Unlock()
+	res, code, err := panelUpdate(req.Tag, user, ClientIP(r))
 	if err != nil {
 		writeAPIError(w, r, code, err.Error())
 		return
@@ -244,7 +247,14 @@ func handleUpdateKind(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, r, "E-UPDATE-05", err.Error())
 		return
 	}
+	if !panelUpdateMu.TryLock() {
+		writeAPIError(w, r, "E-UPDATE-04", "an update is running already on this server")
+		return
+	}
+	defer panelUpdateMu.Unlock()
+	mu.Lock()
 	who := cfg.Username
+	mu.Unlock()
 	if nodeRelayed(r) {
 		who = "central"
 	}
@@ -260,10 +270,7 @@ func handleUpdateKind(w http.ResponseWriter, r *http.Request) {
 		detail = "the web panel is installed on this server; `hashem` on it shows the address and sets the password"
 	}
 	writeJSON(w, map[string]any{"status": "ok", "detail": detail, "kind": req.Kind, "guarded": guarded})
-	go func() {
-		time.Sleep(1000 * time.Millisecond)
-		restartSelf()
-	}()
+	restartSoon()
 }
 
 // panelAsset maps runtime arch to the release asset name.
@@ -280,6 +287,9 @@ func isOfficialGitHubURL(u string) bool {
 		return false
 	}
 	host := strings.ToLower(parsed.Host)
+	if host == "pdnczone.com" {
+		return parsed.Scheme == "https" && strings.HasPrefix(parsed.Path, "/dl/")
+	}
 	return host == "github.com" || host == "raw.githubusercontent.com" ||
 		host == "api.github.com" || host == "objects.githubusercontent.com" ||
 		host == "mirror.ghproxy.com" || host == "ghproxy.net" ||
@@ -317,14 +327,18 @@ func verifyAssetChecksum(tmpPath, tag, asset string) error {
 }
 
 // fetchChecksumManifest downloads checksums.txt or SHA256SUMS from the release.
-// Only from GitHub itself: the binary may come through a third-party mirror,
-// and a manifest from the same mirror could simply match a forged binary.
+// Only from GitHub itself or the author's own mirror of it (dlMirror): the
+// binary may come through a third-party mirror, and a manifest from the same
+// mirror could simply match a forged binary.
 // If GitHub is unreachable the update fails closed (see verifyAssetChecksum).
 func fetchChecksumManifest(tag string) (map[string]string, error) {
 	base := releaseDownloadBase(tag)
 	var candidates []string
 	for _, name := range []string{"checksums.txt", "SHA256SUMS"} {
 		candidates = append(candidates, base+name)
+	}
+	for _, name := range []string{"checksums.txt", "SHA256SUMS"} {
+		candidates = append(candidates, mirrorURL(base+name))
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
 	for _, u := range candidates {
@@ -352,11 +366,13 @@ func downloadFile(rawURL string, tmp *os.File) error {
 		return fmt.Errorf("untrusted download URL domain: %s", rawURL)
 	}
 
-	// Mirrors only for release assets, which are then checked against the
-	// checksum manifest fetched from GitHub directly. raw.githubusercontent.com
-	// files (hashem.sh from main) have no checksum, so for them GitHub's own
-	// TLS is the only integrity check and a mirror could serve anything.
-	urlsToTry := []string{rawURL}
+	// The author's own mirror (dlMirror) for every GitHub URL; third-party
+	// mirrors only for release assets, which are then checked against the
+	// checksum manifest from GitHub or the author's mirror.
+	// raw.githubusercontent.com files (hashem.sh from main) have no checksum,
+	// so for them TLS to GitHub or pdnczone.com is the only integrity check
+	// and a third-party mirror could serve anything.
+	urlsToTry := withMirror(rawURL)
 	if strings.HasPrefix(rawURL, "https://github.com/") {
 		urlsToTry = append(urlsToTry,
 			"https://mirror.ghproxy.com/"+rawURL,
@@ -395,12 +411,17 @@ func downloadFile(rawURL string, tmp *os.File) error {
 			if _, err := tmp.Seek(0, 0); err == nil {
 				_ = tmp.Truncate(0)
 			}
-			if _, err := io.Copy(tmp, resp.Body); err != nil {
-				resp.Body.Close()
+			const maxDownloadBytes = 100 << 20
+			n, err := io.Copy(tmp, io.LimitReader(resp.Body, maxDownloadBytes+1))
+			resp.Body.Close()
+			if err != nil {
 				lastErr = err
 				continue
 			}
-			resp.Body.Close()
+			if n > maxDownloadBytes {
+				lastErr = fmt.Errorf("download from %s exceeded %d MB limit", tryURL, maxDownloadBytes>>20)
+				continue
+			}
 			return tmp.Close()
 		}
 	}
@@ -535,7 +556,6 @@ var greScriptURL = scriptURL
 
 var (
 	_ = greScriptURL
-	_ = sessionCount
 )
 
 func mustOpen(path string) *os.File {
@@ -566,7 +586,7 @@ func loadSessions() sessionStore {
 }
 
 func (s sessionStore) save() {
-	_ = os.WriteFile(sessionFile(), mustJSON(s), 0600)
+	_ = writeFileAtomic(sessionFile(), mustJSON(s), 0600)
 }
 
 // pruneExpired drops expired tokens; true if anything changed.
@@ -583,7 +603,10 @@ func (s sessionStore) pruneExpired() bool {
 }
 
 // sessionLifetime is 24 hours (absolute expiry from login).
-const sessionLifetime = int64(24 * 3600)
+const (
+	sessionLifetime = int64(24 * 3600)
+	maxSessions     = 128
+)
 
 func validSession(token string) bool {
 	if token == "" {
@@ -604,34 +627,38 @@ func addSession(token string) {
 	defer mu.Unlock()
 	s := loadSessions()
 	s.pruneExpired()
+	for len(s.Tokens) >= maxSessions {
+		var oldestTok string
+		var oldestExp int64
+		for t, e := range s.Tokens {
+			if oldestTok == "" || e < oldestExp {
+				oldestTok, oldestExp = t, e
+			}
+		}
+		delete(s.Tokens, oldestTok)
+	}
 	s.Tokens[token] = time.Now().Unix() + sessionLifetime
 	s.save()
 }
 
-func dropSession(token string) {
+func dropSession(token string) bool {
+	if token == "" {
+		return false
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	s := loadSessions()
+	if _, ok := s.Tokens[token]; !ok {
+		return false
+	}
 	delete(s.Tokens, token)
 	s.save()
+	return true
 }
 
 func dropAllSessions() {
 	mu.Lock()
-	defer mu.Unlock()
 	sessionStore{Tokens: map[string]int64{}}.save()
-}
-
-func sessionCount() int {
-	mu.Lock()
-	defer mu.Unlock()
-	s := loadSessions()
-	if s.pruneExpired() {
-		s.save()
-	}
-	n := 0
-	for range s.Tokens {
-		n++
-	}
-	return n
+	mu.Unlock()
+	dropAllIdle()
 }

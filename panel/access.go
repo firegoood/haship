@@ -59,7 +59,7 @@ func handleAccessGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{
 		"username":   cfg.Username,
 		"http_port":  cfg.Port,
-		"https_port": effectiveTLSPort(),
+		"https_port": tlsPortOf(cfg.TLSPort),
 		"base_path":  cfg.BasePath,
 		"http_url":   tlsHTTPURL(),
 	})
@@ -105,15 +105,28 @@ func handleAccessPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ip := clientIP(r)
+	if checkLocked(ip) {
+		w.Header().Set("Retry-After", strconv.Itoa(int(lockRemaining(ip).Seconds())+1))
+		writeAPIError(w, r, "E-AUTH-02", "Too many failed attempts. Temporarily locked.")
+		return
+	}
+
 	mu.Lock()
 	storedHash, curUser := cfg.PassHash, cfg.Username
 	mu.Unlock()
 	okPass, _ := verifyPassword(storedHash, body.CurrentPassword)
 	if !okPass {
-		recordLoginFailure(clientIP(r))
-		LogSecurityAudit("access_change_rejected", curUser, clientIP(r), "incorrect current password")
+		recordLoginFailure(ip)
+		LogSecurityAudit("access_change_rejected", curUser, ip, "incorrect current password")
 		writeAPIError(w, r, "E-ACCESS-02", "")
 		return
+	}
+
+	// Read tunnel ports outside mu.Lock() so slow systemctl/file reads don't stall auth.
+	var tunnelPorts map[int]string
+	if body.Port != nil {
+		tunnelPorts = accessTunnelPorts()
 	}
 
 	mu.Lock()
@@ -130,12 +143,12 @@ func handleAccessPost(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, r, "E-ACCESS-03", fmt.Sprintf("port %d is reserved (use a reverse proxy in front of the panel, or the HTTPS listener)", p))
 			return
 		}
-		if p == effectiveTLSPort() {
+		if p == tlsPortOf(cfg.TLSPort) {
 			mu.Unlock()
 			writeAPIError(w, r, "E-ACCESS-03", fmt.Sprintf("port %d is already the panel HTTPS port", p))
 			return
 		}
-		if reason, clash := accessTunnelPorts()[p]; clash {
+		if reason, clash := tunnelPorts[p]; clash {
 			mu.Unlock()
 			writeAPIError(w, r, "E-ACCESS-03", fmt.Sprintf("port %d is used by %s", p, reason))
 			return

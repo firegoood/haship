@@ -697,7 +697,7 @@ func handleSetupPost(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, r, "E-SETUP-08", "")
 			return
 		}
-		if !isBundle(body.Token) && len(body.Token) > 128 {
+		if !isBundle(body.Token) && !validTunnelToken(body.Token) {
 			writeAPIError(w, r, "E-SETUP-09", "")
 			return
 		}
@@ -793,6 +793,11 @@ func handleSetupPost(w http.ResponseWriter, r *http.Request) {
 	// add-peer never overwrites: it appends a new tunnel instead.
 	if body.Role != "add-peer" && tunnelExists() && !body.Force {
 		writeAPIError(w, r, "E-PEER-03", "tunnel already exists — resubmit with force:true to overwrite")
+		return
+	}
+
+	// free: one tunnel; every tunnel after the first needs a license
+	if body.Role == "add-peer" && (len(loadPeers()) > 0 || hasFirstTunnel(localStatus())) && proRequired(w, r, proMultiTunnel, "A second tunnel") {
 		return
 	}
 

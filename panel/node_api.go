@@ -714,7 +714,9 @@ func nodeJoinCommandArg(code, name string, install, core bool) string {
 		args += " --core"
 	}
 	if install {
-		return "bash <(curl -fsSL " + nodeInstallURL + ") " + args
+		// GitHub, else the author's mirror of it (a node in Iran often
+		// cannot reach GitHub)
+		return "bash <(curl -fsSL " + nodeInstallURL + " || curl -fsSL " + mirrorURL(nodeInstallURL) + ") " + args
 	}
 	return "hashem " + args
 }
@@ -843,6 +845,9 @@ func nodeSSHStart(self nodeSelf, req nodeRequest) (nodeSSHResult, error) {
 	}
 	if name == "" {
 		name = req.Host
+		if r := []rune(name); len(r) > nodeNameMax {
+			name = string(r[:nodeNameMax])
+		}
 		if n, err := nodeCleanName(name); err == nil {
 			name = n
 		}

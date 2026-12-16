@@ -158,6 +158,8 @@ func handleDashboard(w http.ResponseWriter, r *http.Request) {
 			health = "DOWN"
 		}
 	}
+	health, anyUp, latMs, latKind, reasons = g6Rollup(snap, health, anyUp, latMs, latKind, reasons,
+		len(all) > 0 || len(snap.Hubs) > 0 || st.Gre.Exists || st.FrpUp || bagherActive)
 	if reasons == nil {
 		reasons = []string{}
 	}
@@ -197,6 +199,7 @@ func handleDashboard(w http.ResponseWriter, r *http.Request) {
 		"peer_count":      len(peers),
 		"peers":           peers,
 		"hubs":            snap.Hubs,
+		"g6":              g6OrEmpty(snap.G6),
 		"base_peer":       st.BasePeer, // the first tunnel is this peer, not one more
 		"ping_ok":         st.PingOK,
 		"ping":            nilIfEmpty(st.PingMs),
@@ -367,10 +370,7 @@ func saveTrafficStateLocked() {
 		SavedAt:       time.Now().Unix(),
 	}
 	b := mustJSON(st)
-	tmp := trafficStateFile() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0600); err == nil {
-		_ = os.Rename(tmp, trafficStateFile())
-	}
+	_ = writeFileAtomic(trafficStateFile(), b, 0600)
 	lastStateSave = time.Now()
 }
 
@@ -428,7 +428,7 @@ func isTunnelInterface(ifname string) bool {
 	if custGRENameRe.MatchString(ifname) {
 		return false
 	}
-	if strings.HasPrefix(ifname, "gre-") || strings.HasPrefix(ifname, "tun") || ifname == spoofIface {
+	if strings.HasPrefix(ifname, "gre-") || strings.HasPrefix(ifname, "tun") || strings.HasPrefix(ifname, "h6f") || ifname == spoofIface {
 		return true
 	}
 	known := getKnownPeerIfs()
@@ -623,8 +623,10 @@ func trafficResultLocked() map[string]any {
 func uptimeInfo(frpSince string) map[string]any {
 	out := map[string]any{"system": nil, "panel": nil, "frp_since": nil}
 	if data, err := os.ReadFile("/proc/uptime"); err == nil {
-		if secs, err := strconv.ParseFloat(strings.Fields(string(data))[0], 64); err == nil {
-			out["system"] = int64(secs)
+		if fields := strings.Fields(string(data)); len(fields) > 0 {
+			if secs, err := strconv.ParseFloat(fields[0], 64); err == nil {
+				out["system"] = int64(secs)
+			}
 		}
 	}
 	out["panel"] = int64(time.Since(panelStartedAt).Seconds())
@@ -695,6 +697,9 @@ func memInfo() map[string]any {
 		return out
 	}
 	cache := cached + buffers + sreclaim
+	if avail > total {
+		avail = total
+	}
 	used := total - avail
 	out["used"] = used
 	out["total"] = total
@@ -724,10 +729,14 @@ func cpuPct() any {
 		cpuPrev, cpuHave = cur, true
 		return nil
 	}
+	if cur.total <= cpuPrev.total || cur.idle < cpuPrev.idle {
+		cpuPrev = cur
+		return nil
+	}
 	dTotal := cur.total - cpuPrev.total
 	dIdle := cur.idle - cpuPrev.idle
 	cpuPrev = cur
-	if dTotal == 0 {
+	if dTotal == 0 || dIdle > dTotal {
 		return nil
 	}
 	return fmt.Sprintf("%.1f", float64(dTotal-dIdle)*100/float64(dTotal))
@@ -939,12 +948,10 @@ func saveHistoryLocked() {
 	compactHistoryLocked(time.Now().Unix())
 	_ = os.MkdirAll(configDir, 0700)
 	b := mustJSON(histCached)
-	tmp := historyFile() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0600); err == nil {
-		_ = os.Rename(tmp, historyFile())
+	if err := writeFileAtomic(historyFile(), b, 0600); err == nil {
+		histDirty = false
+		lastFlushTime = time.Now()
 	}
-	histDirty = false
-	lastFlushTime = time.Now()
 }
 
 func flushHistoryIfDirty() {
@@ -1004,12 +1011,6 @@ func startTrafficRecorder() {
 	})
 }
 
-// recordTrafficSample appends one point per sample (5s). Points are
-// cumulative counters, so rate = delta between neighbours. Cap 90 days.
-func recordTrafficSample(traffic map[string]any) {
-	recordTrafficSampleAt(traffic, time.Now())
-}
-
 // recordTrafficSampleAt records a reading taken at at; the point carries
 // that time, so a rate between two points is over the time the counters
 // actually moved in.
@@ -1018,7 +1019,7 @@ func recordTrafficSampleAt(traffic map[string]any, at time.Time) {
 	defer histMu.Unlock()
 	hist := loadHistory()
 	now := at.Unix()
-	if n := len(hist); n > 0 && now-hist[n-1].T < 4 {
+	if n := len(hist); n > 0 && now >= hist[n-1].T && now-hist[n-1].T < 4 {
 		return // the same snapshot, or one too close to the last point
 	}
 	pt := trafficPoint{T: now}

@@ -26,6 +26,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/pdnczone/hashem-panel/panel/internal/wss"
 )
 
 var configDir = "/etc/gre-panel"
@@ -74,21 +76,35 @@ type panelConfig struct {
 	RecoveryHashes []string `json:"recovery_hashes,omitempty"`
 }
 
-func termEnabled() bool { return cfg.TerminalEnabled }
+func termEnabled() bool {
+	mu.Lock()
+	v := cfg.TerminalEnabled
+	mu.Unlock()
+	return v
+}
 
 // effectiveTLSPort returns the HTTPS port (7443 default when unset).
+// It takes mu: callers that already hold mu use tlsPortOf(cfg.TLSPort).
 func effectiveTLSPort() int {
-	if cfg.TLSPort < 1 || cfg.TLSPort > 65535 {
+	mu.Lock()
+	p := cfg.TLSPort
+	mu.Unlock()
+	return tlsPortOf(p)
+}
+
+// tlsPortOf maps a configured TLS port to the effective one (7443 when unset).
+func tlsPortOf(p int) int {
+	if p < 1 || p > 65535 {
 		return 7443
 	}
-	return cfg.TLSPort
+	return p
 }
 
 var (
 	cfg panelConfig
 	// panelVersion is set at release build time:
 	// go build -ldflags "-X main.panelVersion=v3.0.1"
-	panelVersion = "v3.2.11"
+	panelVersion = "v3.3.2"
 	// panelMux is shared between the HTTP listener and the HTTPS listener.
 	panelMux *http.ServeMux
 )
@@ -148,17 +164,22 @@ func reloadConfigIfChanged() {
 		if parsed.LicenseKey != "" {
 			cfg.LicenseKey = parsed.LicenseKey
 		}
+		user := cfg.Username
 		mu.Unlock()
 		cfgFileModTime = fi.ModTime()
-		log.Printf("panel credentials reloaded from disk: user=%s", cfg.Username)
+		log.Printf("panel credentials reloaded from disk: user=%s", user)
 	}
 }
+
+var cfgSaveMu sync.Mutex
 
 func saveCfg() {
 	_ = saveConfigAtomic(cfg)
 }
 
 func saveConfigAtomic(c panelConfig) error {
+	cfgSaveMu.Lock()
+	defer cfgSaveMu.Unlock()
 	p := cfgPath()
 	// Prevent accidental credential or config wipe if empty fields passed
 	if existingData, err := os.ReadFile(p); err == nil && len(existingData) > 0 {
@@ -182,16 +203,10 @@ func saveConfigAtomic(c panelConfig) error {
 		}
 	}
 	data := mustJSON(c)
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
+	if err := writeFileAtomic(p, data, 0600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, p); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	bak := p + ".bak"
-	_ = os.WriteFile(bak, data, 0600)
+	_ = writeFileAtomic(p+".bak", data, 0600)
 	recordLoadedModTime()
 	return nil
 }
@@ -532,7 +547,7 @@ func main() {
 			fmt.Println(panelVersion)
 			return
 		case "--help", "-h", "help":
-			fmt.Println("Usage: " + binName() + " [password <new-password> | info | version | tls [status|issue|renew|remove|ip|custom] | settings [show|2fa off|terminal on|off|idle N] | doctor [check|fix] | tls-proxy | pathtest | autopilot [status|on|off] | cluster [status|pool|member|join-code|add-hub|events|rules|reset] | license [status|activate|deactivate] | node [status|join CODE|-|leave|move] | g6fwd [status|check|import BUNDLE|start ID|stop ID]]")
+			fmt.Println("Usage: " + binName() + " [password <new-password> | info | version | tls [status|issue|renew|remove|ip|custom] | settings [show|2fa off|terminal on|off|idle N] | doctor [check|fix] | tls-proxy | pathtest | autopilot [status|on|off] | cluster [status|pool|member|join-code|add-hub|events|rules|reset] | license [status|activate|deactivate] | node [status|join CODE|-|leave|move] | g6fwd [status|check|import BUNDLE|start ID|stop ID] | nx [status|link URL|forget]]")
 			return
 		case "tls-proxy":
 			os.Exit(tlsProxyCmd(os.Args[2:]))
@@ -560,8 +575,12 @@ func main() {
 			os.Exit(cliDoctor(os.Args[2:]))
 		case "node":
 			os.Exit(cliNode(os.Args[2:]))
+		case "jafar":
+			os.Exit(jafarCLI(os.Args[2:]))
 		case "g6fwd":
 			os.Exit(cliG6(os.Args[2:]))
+		case "nx":
+			os.Exit(cliNX(os.Args[2:]))
 		}
 	}
 	if v := os.Getenv("GRE_PANEL_DIR"); v != "" {
@@ -647,6 +666,7 @@ func main() {
 	mux.HandleFunc("POST "+base+"/api/term/kill", requireAuth(requireCSRF(handleTermKill)))
 	mux.HandleFunc("POST "+base+"/api/term/enable", requireAuth(requireCSRF(handleTermEnable)))
 	mux.HandleFunc("GET "+base+"/api/health", handleHealth)
+	nxMount(mux, base)
 	mux.HandleFunc("GET "+base+"/api/status", requireAuth(handleStatus))
 	mux.HandleFunc("GET "+base+"/api/dashboard", requireAuth(handleDashboard))
 	mux.HandleFunc("POST "+base+"/api/login", handleLogin)
@@ -749,18 +769,9 @@ func main() {
 	mux.HandleFunc("POST "+base+"/api/doctor", requireAuth(requireCSRF(handleDoctorPost)))
 	mux.HandleFunc("GET "+base+"/api/doctor/extra", requireAuth(handleDoctorExtraGet))
 
+	// Never disclose the secret random BasePath on unknown paths or root.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		curBase := cfg.BasePath
-		mu.Unlock()
-		if curBase == "" {
-			curBase = "panel"
-		}
-		target := "/" + curBase + "/"
-		if r.URL.RawQuery != "" {
-			target += "?" + r.URL.RawQuery
-		}
-		http.Redirect(w, r, target, http.StatusFound)
+		http.NotFound(w, r)
 	})
 
 	// Peer-to-peer synchronization & commands
@@ -774,6 +785,24 @@ func main() {
 	mux.HandleFunc("POST "+base+"/api/sshfwd", requireAuth(requireCSRF(handleSSHFwdPost)))
 	mux.HandleFunc("GET "+base+"/api/sentinel", requireAuth(handleSentinelGet))
 	mux.HandleFunc("POST "+base+"/api/sentinel", requireAuth(requireCSRF(handleSentinelPost)))
+	mux.HandleFunc("GET "+base+"/api/jafar", requireAuth(handleJafarGet))
+	mux.HandleFunc("POST "+base+"/api/jafar", requireAuth(requireCSRF(handleJafarPost)))
+	mux.HandleFunc("POST "+base+"/api/jafar/sso", requireAuth(requireCSRF(handleJafarSSO)))
+	mux.HandleFunc("POST "+base+"/api/jafar/upload", requireAuth(requireCSRF(handleJafarUpload)))
+	mux.HandleFunc("POST "+base+"/api/jafar/xray/apply", requireAuth(requireCSRF(handleJafarXrayApply)))
+	mux.HandleFunc("POST "+base+"/api/peer/jafar/probe", requirePeerAuth(handlePeerJafarProbe))
+	mux.HandleFunc("POST "+base+"/api/peer/jafar/respond", requirePeerAuth(handlePeerJafarRespond))
+	mux.HandleFunc("POST "+base+"/api/peer/jafar/probe-push", requirePeerAuth(handlePeerJafarProbePush))
+	// Connected desktop apps (pairing + Ed25519 signed API)
+	mux.HandleFunc("GET "+base+"/api/apps", requireAuth(handleAppsList))
+	mux.HandleFunc("POST "+base+"/api/apps/enable-https", requireAuth(requireCSRF(handleAppsEnableHTTPS)))
+	mux.HandleFunc("POST "+base+"/api/apps/pair-code", requireAuth(requireCSRF(handleAppsPairCode)))
+	mux.HandleFunc("POST "+base+"/api/apps/pair", handleAppsPair)
+	mux.HandleFunc("POST "+base+"/api/apps/revoke", requireAuth(requireCSRF(handleAppsRevoke)))
+	mux.HandleFunc("GET "+base+"/api/app/fleet", requireAppSigned(handleJafarFleetGet))
+	mux.HandleFunc("GET "+base+"/api/app/fleet/events", requireAppSigned(handleJafarFleetSSE))
+	mux.HandleFunc("POST "+base+"/api/app/xray/apply", requireAppSigned(handleJafarXrayApply))
+	mux.HandleFunc("POST "+base+"/api/app/disconnect", requireAppSigned(handleAppDisconnect))
 
 	// Cluster: pools, linked Iran hubs, DNS failover, extra hubs of a foreign server
 	mux.HandleFunc("GET "+base+"/api/cluster/status", requireAuth(handleClusterStatus))
@@ -786,6 +815,7 @@ func main() {
 	mux.HandleFunc("POST "+base+"/api/cluster/join-code", requireAuth(requireCSRF(handleClusterJoinCode)))
 	mux.HandleFunc("POST "+base+"/api/cluster/hubs/add", requireAuth(requireCSRF(handleClusterHubAdd)))
 	mux.HandleFunc("POST "+base+"/api/cluster/hubs/delete", requireAuth(requireCSRF(handleClusterHubDelete)))
+	mux.HandleFunc("POST "+base+"/api/cluster/leave", requireAuth(requireCSRF(handleClusterLeave)))
 	mux.HandleFunc("POST "+base+"/api/cluster/dns", requireAuth(requireCSRF(handleClusterDNS)))
 	mux.HandleFunc("POST "+base+"/api/proxy/probe", requireAuth(requireCSRF(handleProxyProbe)))
 	mux.HandleFunc("POST "+base+"/api/cluster/join-hub", requireAuth(requireCSRF(handleClusterJoinHub)))
@@ -825,11 +855,12 @@ func main() {
 	}
 	histStop := make(chan struct{})
 	loadLicenseFromDisk()
+	startLicenseStatusLoop() // license_status_fetch.go: background, no setting
+	startLicenseLockLoop()   // license_lock.go: a license that stopped counting locks the panel and stops the tunnels
 	startHistoryPersistence(histStop)
 	startUsagePersistence(histStop)
 	startSnapshotCollector(context.Background())
 	startSdWatchdog(context.Background())
-	go startHTTPSListener()
 	startTLSRenewWatcher()
 	go startPeerSyncWorker()
 	startupHousekeeping()
@@ -848,22 +879,26 @@ func main() {
 	go func() {
 		cc := loadCarrierConfig()
 		if strings.HasPrefix(cc.ActiveCarrier, "wss") {
-			_ = startWSSCarrier(loadWSSConfig())
+			_ = wss.Start(wss.Load())
 		}
 	}()
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		next := pickFreePort(cfg.Port + 1)
 		log.Printf("panel port %d busy — auto-switched to %d (saved to panel.json)", cfg.Port, next)
+		mu.Lock()
 		cfg.Port = next
 		saveCfg()
-		addr = fmt.Sprintf(":%d", cfg.Port)
+		mu.Unlock()
+		addr = fmt.Sprintf(":%d", next)
 		log.Printf("gre-panel listening on %s under /%s", addr, cfg.BasePath)
 		ln, err = net.Listen("tcp", addr)
 		if err != nil {
 			log.Fatal(err)
 		}
 	}
+	// Start HTTPS after HTTP bind so ports never race during startup.
+	go startHTTPSListener()
 	// after the busy-port switch: the sold relays' plugin calls go to cfg.Port
 	go startCustomersLoop()
 	go startRouteBridges() // Telegram / Cloudflare routes that go out through a chosen tunnel
@@ -882,6 +917,10 @@ func main() {
 	go migrateLegacyBackhaul()
 	go upgradeOldFrp()
 	go upgradeSentinelIfStale()
+	go upgradeJafarIfStale()
+	if jafarInstalled() {
+		go func() { _ = startJafarFleetServer() }()
+	}
 	go repairHubFrpc()
 	// systemd stop sends SIGTERM: flush history, then stop serving.
 	sigc := make(chan os.Signal, 1)
@@ -889,11 +928,13 @@ func main() {
 	go func() {
 		<-sigc
 		close(histStop)
+		flushHistoryIfDirty()
 		limitsFlush()
 		customersFlush()
 		time.Sleep(300 * time.Millisecond) // let the final history write finish
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
+		stopHTTPSListener()
 		_ = srv.Shutdown(ctx)
 	}()
 	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
@@ -989,7 +1030,10 @@ func serveIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	page := strings.ReplaceAll(string(data), "__BASE_PATH__", "/"+cfg.BasePath)
+	mu.Lock()
+	bp := cfg.BasePath
+	mu.Unlock()
+	page := strings.ReplaceAll(string(data), "__BASE_PATH__", "/"+bp)
 	// Cache-bust first-party assets per build: they are served with a 24h cache.
 	for _, f := range []string{"tokens.css", "base.css", "enterprise.css"} {
 		page = strings.ReplaceAll(page, `href="`+f+`"`, `href="`+f+`?v=`+assetTag()+`"`)

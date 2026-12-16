@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -58,6 +59,10 @@ func g6NftRules(l g6Link) string {
 	t := l.nftTable()
 	fmt.Fprintf(&b, "table ip %s\ndelete table ip %s\ntable ip %s {\n", t, t, t)
 	b.WriteString("  chain pre {\n    type nat hook prerouting priority dstnat - 6; policy accept;\n")
+	if l.FRP {
+		// frps on this server holds the ports: nothing is forwarded in the kernel
+		tcp, udp, maps, nat = nil, nil, nil, nil
+	}
 	if len(tcp) > 0 {
 		fmt.Fprintf(&b, "    %s tcp dport { %s } counter dnat to %s\n", match, strings.Join(tcp, ", "), l.ForeignIn)
 	}
@@ -95,6 +100,16 @@ func g6FirewallCmds(l g6Link, add bool) []string {
 	}
 	if l.iran() {
 		rules = append(rules, [2]string{"iptables", "FORWARD -i " + dev}, [2]string{"iptables", "FORWARD -o " + dev})
+	}
+	if l.iran() && l.FRP {
+		// users reach frps on this server itself, not through FORWARD
+		for _, p := range l.Ports {
+			for _, pr := range []string{"tcp", "udp"} {
+				if (pr == "tcp" && p.tcp()) || (pr == "udp" && p.udp()) {
+					rules = append(rules, [2]string{"iptables", fmt.Sprintf("INPUT -p %s --dport %d", pr, p.Port)})
+				}
+			}
+		}
 	}
 	rules = append(rules, [2]string{"ip6tables", "INPUT -p 47 -s " + l.Remote6})
 	var out []string
@@ -139,9 +154,19 @@ func g6UpScript(l g6Link) string {
 	fmt.Fprintf(&b, "sh %s >/dev/null 2>&1 || true\n", shq(filepath.Join(l.dir(), "down.sh")))
 	fmt.Fprintf(&b, "i=0\nwhile ! ip -6 addr show | grep -q 'inet6 %s/'; do\n  i=$((i+1)); [ \"$i\" -ge 30 ] && { echo 'the IPv6 address %s is not on this server' >&2; exit 1; }\n  sleep 2\ndone\n", l.Local6, l.Local6)
 	b.WriteString("modprobe ip6_gre 2>/dev/null || true\n")
+	// TCP through the link uses BBR, set on the link's own routes only (the
+	// server's default stays as it is). Cross-border IPv6 paths often lose a
+	// few percent of packets in one direction whatever the rate: cubic reads
+	// that as congestion and fell to about 1 Mbit/s on a real pair at 100 ms
+	// (2% loss foreign to Iran), BBR carried 130 Mbit/s on the same path.
+	// FRP's connection runs between the link's inner addresses, so it gets
+	// BBR too; so do the replies of a plain link (from the inner address).
+	b.WriteString("modprobe tcp_bbr 2>/dev/null || true\n")
+	b.WriteString("cc=''; grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null && cc='congctl bbr' || true\n")
 	fmt.Fprintf(&b, "ip -6 tunnel add %s mode ip6gre local %s remote %s key %d encaplimit none hoplimit 64\n", dev, l.Local6, l.Remote6, l.Key)
 	fmt.Fprintf(&b, "ip addr add %s/30 dev %s\n", l.localIn(), dev)
 	fmt.Fprintf(&b, "ip link set %s mtu %d txqueuelen 1000 up\n", dev, l.MTU)
+	fmt.Fprintf(&b, "ip route replace %s dev %s proto kernel scope link src %s $cc\n", g6InnerNet(l.localIn()), dev, l.localIn())
 	fmt.Fprintf(&b, "sysctl -qw net.ipv4.conf.%s.rp_filter=0\n", dev)
 	if l.iran() {
 		b.WriteString("sysctl -qw net.ipv4.ip_forward=1\n")
@@ -151,13 +176,23 @@ func g6UpScript(l g6Link) string {
 		// strict reverse-path filtering (1) would drop them. Loose (2) keeps
 		// the check for unroutable sources.
 		b.WriteString("[ \"$(sysctl -n net.ipv4.conf.all.rp_filter 2>/dev/null || echo 0)\" = 1 ] && sysctl -qw net.ipv4.conf.all.rp_filter=2 || true\n")
-		fmt.Fprintf(&b, "ip route replace default dev %s table %d\n", dev, l.table())
+		fmt.Fprintf(&b, "ip route replace default dev %s table %d $cc\n", dev, l.table())
 		fmt.Fprintf(&b, "ip rule add from %s table %d priority %d\n", l.ForeignIn, l.table(), l.table())
 	}
 	for _, c := range g6FirewallCmds(l, true) {
 		b.WriteString(c + "\n")
 	}
 	return b.String()
+}
+
+// g6InnerNet is the link's /30 (its two inner addresses), as the kernel
+// names the route it makes for the address.
+func g6InnerNet(in string) string {
+	ip := net.ParseIP(in).To4()
+	if ip == nil {
+		return in + "/30"
+	}
+	return ip.Mask(net.CIDRMask(30, 32)).String() + "/30"
 }
 
 func g6UnitText(l g6Link) string {
@@ -205,12 +240,35 @@ func g6WriteFiles(l g6Link) error {
 	if err := os.MkdirAll(g6UnitDir, 0755); err != nil {
 		return err
 	}
+	if l.FRP {
+		// the file holds FRP's token: root only
+		if err := os.WriteFile(l.frpConf(), []byte(g6FRPConfig(l)), 0600); err != nil {
+			return err
+		}
+		if err := os.WriteFile(g6FRPUnitPath(l), []byte(g6FRPUnitText(l)), 0644); err != nil {
+			return err
+		}
+	} else {
+		_ = os.Remove(l.frpConf())
+		_ = os.Remove(g6FRPUnitPath(l))
+	}
 	return os.WriteFile(g6UnitPath(l), []byte(g6UnitText(l)), 0644)
 }
 
 // g6Up writes the link and starts its unit. On failure the link is taken
 // down again here, so a half-made link never stays.
 func g6Up(l g6Link) error {
+	if l.FRP && !g6FRPReady() {
+		return fmt.Errorf("FRP is not installed on this server (%s): run hashem update, which installs it", filepath.Join(g6FRPBinDir, l.frpName()))
+	}
+	if l.FRP {
+		if err := g6PrepFRPBin(l); err != nil {
+			return err
+		}
+	}
+	if !l.FRP {
+		_, _ = g6Cmd("systemctl", "disable", "--now", l.frpUnit())
+	}
 	if err := g6WriteFiles(l); err != nil {
 		return err
 	}
@@ -222,6 +280,14 @@ func g6Up(l g6Link) error {
 		return fmt.Errorf("the link did not come up on this server: %s", g6Last(out, err))
 	}
 	_, _ = g6Cmd("systemctl", "enable", l.unit())
+	if l.FRP {
+		if _, err := g6Cmd("systemctl", "restart", l.frpUnit()); err != nil {
+			out, _ := g6Cmd("journalctl", "-u", l.frpUnit(), "-n", "12", "--no-pager", "-o", "cat")
+			_ = g6Down(l, false)
+			return fmt.Errorf("FRP did not start on this server: %s", g6Last(out, err))
+		}
+		_, _ = g6Cmd("systemctl", "enable", l.frpUnit())
+	}
 	return nil
 }
 
@@ -240,6 +306,10 @@ func g6Last(out string, err error) string {
 // g6Down stops the link and runs its down script (also when the unit is
 // gone). remove=true also deletes its files and unit.
 func g6Down(l g6Link, remove bool) error {
+	// FRP first (also for a link that had it before an edit turned it off)
+	if _, err := os.Stat(g6FRPUnitPath(l)); err == nil || l.FRP {
+		_, _ = g6Cmd("systemctl", "disable", "--now", l.frpUnit())
+	}
 	_, _ = g6Cmd("systemctl", "disable", "--now", l.unit())
 	if _, err := os.Stat(filepath.Join(l.dir(), "down.sh")); err == nil {
 		_, _ = g6Cmd("sh", filepath.Join(l.dir(), "down.sh"))
@@ -251,6 +321,7 @@ func g6Down(l g6Link, remove bool) error {
 		}
 	}
 	if remove {
+		_ = os.Remove(g6FRPUnitPath(l))
 		_ = os.Remove(g6UnitPath(l))
 		_ = os.RemoveAll(l.dir())
 		_ = runSystemctl("daemon-reload")
@@ -312,6 +383,7 @@ type g6Health struct {
 	TxBytes   uint64   `json:"tx_bytes"`
 	Counters  []g6Ctr  `json:"counters,omitempty"` // nft rule counters (Iran side)
 	Local6Now string   `json:"local6_now,omitempty"`
+	FRPUp     *bool    `json:"frp_up,omitempty"` // an encrypted link: its FRP service runs
 	Warnings  []string `json:"warnings,omitempty"`
 	CheckedAt string   `json:"checked_at"`
 }
@@ -371,7 +443,11 @@ func g6LiveHealth(l g6Link) g6Health {
 	} else if l.Enabled {
 		h.Warnings = g6ForeignWarnings(l)
 	}
-	if now := detectPublicIP6(); now != "" && now != l.Local6 && !g6HasAddr6(l.Local6) {
+	if l.FRP {
+		up := engineServiceActive(l.frpUnit())
+		h.FRPUp = &up
+	}
+	if now := g6PickLocal6Cached(); now != "" && now != l.Local6 && !g6HasAddr6(l.Local6) {
 		h.Local6Now = now
 	}
 	return h

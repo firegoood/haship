@@ -100,30 +100,42 @@ func tlsCertExpiry() (time.Time, string, error) {
 
 // ---- Atomic Backup & Rollback Helpers ----
 
+var tlsOpMu sync.Mutex
+
+// copyFile0600 copies src to dst with mode 0600 so private keys never become
+// world-readable during backup or rollback.
+func copyFile0600(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(dst, data, 0600)
+}
+
 func backupTLSCerts() {
 	_ = os.MkdirAll(tlsDir(), 0700)
 	if _, err := os.Stat(tlsCertFile()); err == nil {
-		_ = copyFile(tlsCertFile(), tlsCertFile()+".bak")
+		_ = copyFile0600(tlsCertFile(), tlsCertFile()+".bak")
 	}
 	if _, err := os.Stat(tlsKeyFile()); err == nil {
-		_ = copyFile(tlsKeyFile(), tlsKeyFile()+".bak")
+		_ = copyFile0600(tlsKeyFile(), tlsKeyFile()+".bak")
 	}
 	if _, err := os.Stat(tlsMetaFile()); err == nil {
-		_ = copyFile(tlsMetaFile(), tlsMetaFile()+".bak")
+		_ = copyFile0600(tlsMetaFile(), tlsMetaFile()+".bak")
 	}
 }
 
 func rollbackTLSCerts() {
 	if _, err := os.Stat(tlsCertFile() + ".bak"); err == nil {
-		_ = copyFile(tlsCertFile()+".bak", tlsCertFile())
+		_ = copyFile0600(tlsCertFile()+".bak", tlsCertFile())
 		_ = os.Remove(tlsCertFile() + ".bak")
 	}
 	if _, err := os.Stat(tlsKeyFile() + ".bak"); err == nil {
-		_ = copyFile(tlsKeyFile()+".bak", tlsKeyFile())
+		_ = copyFile0600(tlsKeyFile()+".bak", tlsKeyFile())
 		_ = os.Remove(tlsKeyFile() + ".bak")
 	}
 	if _, err := os.Stat(tlsMetaFile() + ".bak"); err == nil {
-		_ = copyFile(tlsMetaFile()+".bak", tlsMetaFile())
+		_ = copyFile0600(tlsMetaFile()+".bak", tlsMetaFile())
 		_ = os.Remove(tlsMetaFile() + ".bak")
 	}
 }
@@ -406,7 +418,14 @@ func handleTLSRenew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m := tlsMetaLoad()
-	LogSecurityAudit("DOMAIN_RENEWED", cfg.Username, ClientIP(r), "Certificate renewed for "+m.Domain)
+	dom := ""
+	if m != nil {
+		dom = m.Domain
+	}
+	mu.Lock()
+	user := cfg.Username
+	mu.Unlock()
+	LogSecurityAudit("DOMAIN_RENEWED", user, ClientIP(r), "Certificate renewed for "+dom)
 	out := tlsStatusJSON()
 	out["renewed"] = renewed
 	writeJSON(w, out)
@@ -446,6 +465,11 @@ func handleReverseProxyConfig(w http.ResponseWriter, r *http.Request) {
 #   systemctl edit gre-panel   ->  [Service]
 #                                  Environment=TRUSTED_PROXY_IPS=127.0.0.1
 #   systemctl restart gre-panel
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
 server {
     listen 80;
     server_name %s;
@@ -478,7 +502,7 @@ server {
 
         # WebSocket Upgrade for Terminal & Realtime Telemetry
         proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
+        proxy_set_header Connection $connection_upgrade;
     }
 }
 `, domain, domain, domain, domain, httpPort)
@@ -539,6 +563,7 @@ func startHTTPSListener() {
 	}
 	// Sentinel serves the same certificate (or drops it once it is removed).
 	go syncSentinelTLS()
+	syncJafarTLS()
 	httpsSrvMu.Lock()
 	defer httpsSrvMu.Unlock()
 
@@ -569,9 +594,16 @@ func startHTTPSListener() {
 	if !portFree(port) {
 		next := pickFreePort(port + 1)
 		log.Printf("panel https port %d busy — auto-switched to %d (saved to panel.json)", port, next)
+		mu.Lock()
 		cfg.TLSPort = next
 		saveCfg()
+		mu.Unlock()
 		port = next
+	}
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	if err != nil {
+		recordError("E-TLS-08", "HTTPS listener", err.Error())
+		return
 	}
 	httpsSrv = &http.Server{
 		Addr:              fmt.Sprintf(":%d", port),
@@ -588,11 +620,11 @@ func startHTTPSListener() {
 	httpsSrvPort = port
 	applyServerLimits(httpsSrv)
 	srvToStart := httpsSrv
-	go func(srv *http.Server) {
-		if err := srv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+	go func(srv *http.Server, l net.Listener) {
+		if err := srv.ServeTLS(l, "", ""); err != nil && err != http.ErrServerClosed {
 			recordError("E-TLS-08", "HTTPS listener", err.Error())
 		}
-	}(srvToStart)
+	}(srvToStart, ln)
 }
 
 // letsencryptLiveDir is where certbot keeps the current certificate; tests
