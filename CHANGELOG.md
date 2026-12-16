@@ -5,6 +5,8 @@ Builds before `v0.1.0` were numbered `panel-rN` (see the releases page).
 
 ## Unreleased
 
+- **Fork: the license service check-in is removed.** The panel no longer sends its license key, machine hash or version to `pdnczone.com`/`pdnczone.ir`, and ignores service statements: no `/v1/status`, no anonymous `/v1/ping`, no `license_status.json`. The service-driven license lock (`E-LIC-07`, `hashem license lock|unlock`) and the `pdnczone.com`/`pdnczone.ir` relay allowlist are gone with it. Licenses stay fully offline (`panel/license.go`): the same keys, trusted public keys, expiry and Pro gates.
+
 ## v3.4.0 — 2026-12-13
 
 **Jafar SNI Scanner addon, Connected Apps (pinned TLS + Ed25519), and full remote control from Jafar Desktop.** Run `hashem update`.

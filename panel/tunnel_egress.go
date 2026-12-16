@@ -10,7 +10,7 @@ package main
 //	            --HTTP upgrade over the tunnel's panel link-->  foreign panel (relay)
 //	            --TCP-->  api.telegram.org:443 / api.cloudflare.com:443
 //
-// The foreign panel only relays to the two hosts below, over the same
+// The foreign panel only relays to the hosts below, over the same
 // authenticated link the panels already use to talk to each other, so no port
 // is opened to the internet and nothing is set up on the foreign server.
 // The bridge is a plain SOCKS5 server on loopback, so the Go sender and
@@ -34,13 +34,13 @@ import (
 )
 
 // egressAllow says whether the relay may open host:port. Only what the panel
-// itself calls through a tunnel (Telegram, Cloudflare, the license service): a var so tests can point it at a local server.
+// itself calls through a tunnel (Telegram, Cloudflare): a var so tests can point it at a local server.
 var egressAllow = func(host string, port int) bool {
 	if port != 443 {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSuffix(host, ".")) {
-	case "api.telegram.org", "api.cloudflare.com", "pdnczone.com", "pdnczone.ir": // the last two: license_status_fetch.go
+	case "api.telegram.org", "api.cloudflare.com":
 		return true
 	}
 	return false

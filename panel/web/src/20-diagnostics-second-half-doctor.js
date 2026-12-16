@@ -471,7 +471,7 @@ if ($('docCopyBtn')) $('docCopyBtn').onclick = () => { if (doctorData) copyTextS
     return;
   }
   try { await api('/api/status'); showApp(); refresh(); loadSetupDefaults(); loadVersion(); termFlagRefresh(); tlsRefresh(); twofaRefresh(); idleRefresh(); termAllowRefresh(); alertsRefresh(); tgbRefresh(); metricsRefresh(); histRefresh(); advisorRefresh(); migrateBannerLoad(); }
-  catch(e) { if (e.code === 'E-LIC-07') showApp(); else showLogin(); } // locked: logged in, only the license screen answers
+  catch(e) { showLogin(); }
 })();
 // light pollers: skip when the tab is in the background (background tabs
 // throttle timers anyway and would wake queuing overlapping refreshes);

@@ -864,12 +864,19 @@
       "handler": "handleLicensePost",
       "pro_feature": null,
       "request_fields": [
-        "id",
+        "alias",
+        "blocked",
+        "ip",
         "key",
-        "lock_at",
-        "locked",
-        "reason",
-        "since"
+        "period_start",
+        "quota_gb",
+        "rate_mbit",
+        "reset",
+        "reset_day",
+        "rules",
+        "used_rx",
+        "used_tx",
+        "warned"
       ]
     },
     {
@@ -2624,11 +2631,6 @@
       "http": 500,
       "message": "failed saving license",
       "fix": "Check that /etc/gre-panel is writable (disk full or read-only?)."
-    },
-    "E-LIC-07": {
-      "http": 403,
-      "message": "this server's license is no longer valid: every tunnel is stopped and the panel is locked",
-      "fix": "Activate a valid license key (Settings, License, or hashem license activate <KEY>). Get one at https://pdnczone.com"
     },
     "E-SENTINEL-01": {
       "http": 403,

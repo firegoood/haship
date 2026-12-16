@@ -162,10 +162,6 @@ func verifyLicenseKey(token string) (*LicensePayload, error) {
 		return nil, fmt.Errorf("license locked to machine %s, this server is %s", payload.MachineHash, getMachineHash())
 	}
 
-	if err := licenseStatusDenies(token); err != nil {
-		return nil, err
-	}
-
 	return payload, nil
 }
 
@@ -174,7 +170,7 @@ func licenseForThisMachine(p *LicensePayload) bool {
 }
 
 // decodeLicenseKey checks the format and the author's signature only: no
-// expiry, machine or service statement (verifyLicenseKey adds those).
+// expiry or machine (verifyLicenseKey adds those).
 func decodeLicenseKey(token string) (*LicensePayload, error) {
 	token = strings.TrimSpace(token)
 	parts := strings.Split(token, ".")
@@ -382,9 +378,6 @@ func handleLicenseGet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if st := readLicenseLock(); st.Reason != "" {
-		res["lock"] = st
-	}
 	writeJSON(w, res)
 }
 
@@ -514,7 +507,6 @@ func handleLicensePost(w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimSpace(req.Key)
 	if key == "" {
 		deactivateLicense()
-		licenseLockCheck()
 		writeJSON(w, map[string]any{"status": "deactivated"})
 		return
 	}
@@ -541,7 +533,6 @@ func handleLicensePost(w http.ResponseWriter, r *http.Request) {
 	activeLicenseMu.Lock()
 	activeLicense = payload
 	activeLicenseMu.Unlock()
-	licenseLockCheck() // a valid license lifts the lock before the page reloads
 
 	writeJSON(w, map[string]any{
 		"status":     "ok",

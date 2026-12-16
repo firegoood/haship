@@ -855,8 +855,6 @@ func main() {
 	}
 	histStop := make(chan struct{})
 	loadLicenseFromDisk()
-	startLicenseStatusLoop() // license_status_fetch.go: background, no setting
-	startLicenseLockLoop()   // license_lock.go: a license that stopped counting locks the panel and stops the tunnels
 	startHistoryPersistence(histStop)
 	startUsagePersistence(histStop)
 	startSnapshotCollector(context.Background())
