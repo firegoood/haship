@@ -158,7 +158,7 @@ engine_retire_others() {
     fi
     # without GRE there is no route to pick: a dial.env left by an earlier GRE
     # setup would send the watchdog after a dead GRE address
-    [[ "$nogre" == "nogre" ]] && rm -f "${CONFIG_DIR}/dial.env" "${CONFIG_DIR}/dial.streak" "${CONFIG_DIR}/dial.hold"
+    [[ "$nogre" == "nogre" ]] && rm -f "${CONFIG_DIR}/dial.env" "${CONFIG_DIR}/dial.streak" "${CONFIG_DIR}/dial.hold" "${CONFIG_DIR}/dial.back" "${CONFIG_DIR}/dial.speed"
     systemctl daemon-reload >/dev/null 2>&1 || true
     return 0
 }

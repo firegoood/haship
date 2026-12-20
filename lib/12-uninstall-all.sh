@@ -239,7 +239,7 @@ remove_base_tunnel() {
     rm -f "${CONFIG_DIR}/frps.toml" "${CONFIG_DIR}/frpc.toml" \
           "${BACKHAUL_CONFIG_DIR}/config.toml" "${BACKHAUL_CONFIG_DIR}/server.toml" "${BACKHAUL_CONFIG_DIR}/client.toml" \
           "${PANEL_CONFIG_DIR}/server.toml" "${PANEL_CONFIG_DIR}/client.toml" \
-          "${CONFIG_DIR}/dial.env" "${CONFIG_DIR}/dial.streak" "${CONFIG_DIR}/dial.hold" # the first tunnel's route
+          "${CONFIG_DIR}/dial.env" "${CONFIG_DIR}/dial.streak" "${CONFIG_DIR}/dial.hold" "${CONFIG_DIR}/dial.back" "${CONFIG_DIR}/dial.speed" # the first tunnel's route
     hashem_ufw_release
     reserve_service_ports
     echo -e "${GREEN}[OK] First tunnel removed. The other tunnels are untouched.${NC}"

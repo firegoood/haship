@@ -19,6 +19,13 @@ cli_dial() {
             fi
             echo -e "${GREEN}[OK] Dial route: ${sub} (${r#*:})${NC}"
             ;;
+        speed) # the panel, after its speed test: speed gre|public GRE_MBPS PUBLIC_MBPS
+            [[ "${2:-}" =~ ^(gre|public)$ && "${3:-}" =~ ^[0-9.]+$ && "${4:-}" =~ ^[0-9.]+$ ]] || { echo "Usage: hashem dial speed gre|public GRE_MBPS PUBLIC_MBPS"; return 1; }
+            dial_env_ensure || return 1
+            echo "$2 $(date +%s) $(dial_env_get DIAL_GRE) $(dial_env_get DIAL_PUBLIC) $3 $4" > "$(dial_speed_file)" || return 1
+            chmod 600 "$(dial_speed_file)" 2>/dev/null || true
+            echo "result=$(dial_speed_apply)"
+            ;;
         *) echo "Usage: hashem dial [status|auto|gre|public]"; return 1 ;;
     esac
 }
@@ -32,7 +39,7 @@ menu_dial_route() {
     kind=$(dial_env_get DIAL_KIND); gre=$(dial_env_get DIAL_GRE); pub=$(dial_env_get DIAL_PUBLIC)
     mode=$(dial_env_get DIAL_MODE); cur=$(dial_current_addr "$kind")
     ui_menu c "Tunnel / Route to Iran" "Now: ${mode:-auto}, dialling ${cur} (GRE ${gre}, public ${pub})" \
-        "1|Auto (recommended)|GRE when it works, the public IP while GRE is blocked." \
+        "1|Auto (recommended)|The faster one of the two; the public IP while GRE is blocked." \
         "2|GRE only|Always the GRE address." \
         "3|Public IP only|Always the Iran server's public IP."
     case "$c" in

@@ -315,13 +315,18 @@ if [[ $# -gt 0 ]]; then
         tune-status) tune_status ;;
         free-ram|optimize-ram) free_ram ;;
         download-cores|cores)
+            # one core only (the panel installs what an engine switch needs)
+            case "${2:-}" in
+                backhaul) install_backhaul_binaries; exit $? ;;
+                frp) install_frp_binaries "all"; exit $? ;;
+            esac
             echo -e "${CYAN}[*] Downloading and verifying core binaries from pdnczone repository...${NC}"
             install_frp_binaries "all" || { echo -e "${RED}[!] Failed to install FRP binaries.${NC}"; exit 1; }
             frp_upgrade || true
             install_backhaul_binaries || { echo -e "${RED}[!] Failed to install Backhaul binary.${NC}"; exit 1; }
             echo -e "${GREEN}[OK] All core binaries (frps, frpc, backhaul) are cached in ${INSTALL_DIR}.${NC}"
             ;;
-        cores-upgrade) frp_upgrade ;;
+        cores-upgrade) frp_upgrade; _rc=$?; backhaul_tune_existing; exit "$_rc" ;;
         backhaul|bh|modified-backhaul|backhaul-premium|mbh)
             menu_backhaul ;;
         backhaul-migrate) cli_backhaul_migrate ;;

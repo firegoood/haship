@@ -376,7 +376,7 @@ dial_env_write() { # $1=mode $2=kind $3=gre_ip $4=public_ip
     mkdir -p "$CONFIG_DIR"
     printf 'DIAL_MODE=%s\nDIAL_KIND=%s\nDIAL_GRE=%s\nDIAL_PUBLIC=%s\n' "$1" "$2" "$3" "$4" > "$(dial_env_file)"
     chmod 600 "$(dial_env_file)" 2>/dev/null || true
-    rm -f "${CONFIG_DIR}/dial.streak" "${CONFIG_DIR}/dial.hold"
+    rm -f "${CONFIG_DIR}/dial.streak" "${CONFIG_DIR}/dial.hold" "${CONFIG_DIR}/dial.back"
 }
 
 dial_env_get() { # $1=KEY
@@ -419,11 +419,48 @@ dial_gre_usable() { # $1=gre_ip $2=port
     return 1
 }
 
-dial_pick() { # $1=mode $2=gre_ip $3=public_ip $4=port -> chosen address
+# The panel's speed test of the two routes (panel/route_speed.go) leaves its
+# verdict here: "<gre|public> <time> <gre_ip> <public_ip> <gre Mbit/s> <public Mbit/s>".
+# It counts for these two addresses only.
+dial_speed_file() { echo "${CONFIG_DIR}/dial.speed"; }
+dial_public_faster() { # $1=gre_ip $2=public_ip
+    local v="" t="" g="" p="" rest=""
+    [[ -f "$(dial_speed_file)" ]] && read -r v t g p rest < "$(dial_speed_file)"
+    [[ "$v" == "public" && "$g" == "$1" && "$p" == "$2" ]]
+}
+
+# dial_speed_apply: after a speed test, move the client to the faster route
+# (auto mode only). A client that cannot connect there goes back.
+# Prints "same", "moved" or "reverted".
+dial_speed_apply() {
+    [[ "$(dial_env_get DIAL_MODE)" == "auto" ]] || { echo same; return 0; }
+    local kind gre pub port old r svc i
+    kind=$(dial_env_get DIAL_KIND); gre=$(dial_env_get DIAL_GRE); pub=$(dial_env_get DIAL_PUBLIC)
+    port=$(dial_current_port "$kind"); old=$(dial_current_addr "$kind"); svc=$(dial_service "$kind")
+    r=$(dial_reselect) || return 1
+    [[ "$r" == changed:* ]] || { echo same; return 0; }
+    r=${r#changed:}
+    systemctl restart "$svc" >/dev/null 2>&1 || true
+    for ((i = 0; i < DIAL_BACK_WAIT; i++)); do
+        if dial_connected "$r" "$port"; then
+            log_msg "tunnel" "INFO" "speed test: ${svc} now dials ${r}:${port}" 2>/dev/null || true
+            echo moved; return 0
+        fi
+        sleep 1
+    done
+    if [[ "$r" == "$pub" ]]; then rm -f "$(dial_speed_file)"; else date +%s > "$(dial_hold_file)"; fi
+    dial_apply_addr "$kind" "$old" "$port" || return 1
+    systemctl restart "$svc" >/dev/null 2>&1 || true
+    log_msg "tunnel" "WARN" "speed test: ${svc} could not connect over ${r}; back on ${old}" 2>/dev/null || true
+    echo reverted
+}
+
+dial_pick() { # $1=mode $2=gre_ip $3=public_ip $4=port [$5=kind] -> chosen address
     case "$1" in
         gre)    echo "$2" ;;
         public) echo "$3" ;;
-        *)      if dial_gre_usable "$2" "$4"; then echo "$2"; else echo "$3"; fi ;;
+        *)      if dial_public_faster "$2" "$3" && dial_gre_back_ok "${5:-frp}" "$3" "$4"; then echo "$3"; return 0; fi
+                if dial_gre_usable "$2" "$4"; then echo "$2"; else echo "$3"; fi ;;
     esac
 }
 
@@ -441,7 +478,9 @@ dial_apply_addr() { # $1=kind $2=addr $3=port
 dial_env_ensure() {
     [[ -f "$(dial_env_file)" ]] && return 0
     local kind="" cur pub inner gre a b c d
-    if [[ -f "${CONFIG_DIR}/frpc.toml" ]]; then kind=frp
+    # a config can be left behind by an engine switch: the enabled unit decides
+    if systemctl is-enabled --quiet backhaul-client 2>/dev/null && ! systemctl is-enabled --quiet frpc 2>/dev/null; then kind=backhaul
+    elif [[ -f "${CONFIG_DIR}/frpc.toml" ]]; then kind=frp
     elif [[ -f "${BACKHAUL_CONFIG_DIR:-/etc/backhaul}/client.toml" ]]; then kind=backhaul
     else return 1; fi
     cur=$(dial_current_addr "$kind"); [[ -n "$cur" ]] || return 1
@@ -470,11 +509,11 @@ dial_reselect() {
     [[ -n "$kind" && -n "$port" && -n "$cur" ]] || return 1
     # an explicit choice clears the hold; a service restart (no argument) keeps it
     if [[ -n "${1:-}" ]]; then
-        rm -f "$(dial_hold_file)"
+        rm -f "$(dial_hold_file)" "$(dial_back_file)"
     elif [[ "$mode" == "auto" && "$cur" == "$pub" ]] && dial_hold_active; then
         echo "same:$cur"; return 0
     fi
-    want=$(dial_pick "$mode" "$gre" "$pub" "$port")
+    want=$(dial_pick "$mode" "$gre" "$pub" "$port" "$kind")
     [[ -n "$want" ]] || return 1
     if [[ "$want" == "$cur" ]]; then
         echo "same:$cur"
@@ -496,7 +535,7 @@ dial_transport_udp() { # $1=kind
     grep -Eq '^[[:space:]]*(transport|transport\.protocol)[[:space:]]*=[[:space:]]*"(udp|kcp|quic)"' "$f" 2>/dev/null
 }
 
-# GRE can carry the client again. TCP transports need the control port to accept
+# An address ($2: GRE or public) can carry the client. TCP transports need the control port to accept
 # over GRE: ping alone is not enough, some paths pass ICMP and drop TCP.
 dial_gre_back_ok() { # $1=kind $2=gre_ip $3=port
     if dial_transport_udp "$1"; then
@@ -514,13 +553,45 @@ DIAL_BACK_WAIT="${DIAL_BACK_WAIT:-20}"
 DIAL_HOLD_SECS="${DIAL_HOLD_SECS:-1800}"
 dial_streak_file() { echo "${CONFIG_DIR}/dial.streak"; }
 dial_hold_file() { echo "${CONFIG_DIR}/dial.hold"; }
-dial_hold_active() {
-    local t; t=$(cat "$(dial_hold_file)" 2>/dev/null)
-    [[ "$t" =~ ^[0-9]+$ ]] && (( $(date +%s) - t < DIAL_HOLD_SECS ))
+dial_hold_active() { # dial.hold: "<since> [seconds]"
+    local t="" s=""; [[ -f "$(dial_hold_file)" ]] && read -r t s < "$(dial_hold_file)"
+    [[ "$s" =~ ^[0-9]+$ ]] || s=$DIAL_HOLD_SECS
+    [[ "$t" =~ ^[0-9]+$ ]] && (( $(date +%s) - t < s ))
 }
 
+# A GRE that comes and goes: each move restarts the client and cuts every user.
+# When GRE dies again within DIAL_FLAP_SECS of a return, the client stays on the
+# public IP for 30 min, then 1 h, 2 h ... up to DIAL_HOLD_MAX.
+# dial.back: "<time of the last return to GRE> <times GRE died soon after one>"
+DIAL_FLAP_SECS="${DIAL_FLAP_SECS:-21600}"
+DIAL_HOLD_MAX="${DIAL_HOLD_MAX:-21600}"
+dial_back_file() { echo "${CONFIG_DIR}/dial.back"; }
+dial_flap_hold() { # GRE just died
+    local t="" n="" s now; now=$(date +%s)
+    [[ -f "$(dial_back_file)" ]] && read -r t n < "$(dial_back_file)"
+    [[ "$t" =~ ^[0-9]+$ ]] || return 0
+    if (( now - t >= DIAL_FLAP_SECS )); then rm -f "$(dial_back_file)"; return 0; fi
+    [[ "$n" =~ ^[0-9]$ ]] || n=0
+    (( n < 9 )) && n=$((n + 1))
+    s=$(( DIAL_HOLD_SECS * (1 << (n - 1)) ))
+    (( s > DIAL_HOLD_MAX )) && s=$DIAL_HOLD_MAX
+    echo "$t $n" > "$(dial_back_file)"
+    echo "$now $s" > "$(dial_hold_file)"
+}
+
+# The client is off and the path it dials is the reason: GRE is silent, or it
+# answers ping while the control port is open on the public IP only.
+dial_gre_lost() { # $1=kind $2=gre $3=public $4=port
+    dial_connected "$2" "$4" && return 1
+    dial_gre_usable "$2" "$4" || return 0
+    dial_transport_udp "$1" && return 1
+    dial_gre_back_ok "$1" "$2" "$4" && return 1
+    dial_gre_back_ok "$1" "$3" "$4"
+}
+DIAL_RECHECK_SECS="${DIAL_RECHECK_SECS:-10}"
+
 # Watchdog hook (auto mode only).
-#  On GRE: GRE died and the client is not connected -> go public.
+#  On GRE: GRE died and the client is not connected, twice in a row -> go public.
 #  On the public IP: GRE answered DIAL_BACK_TICKS ticks in a row -> go back to GRE,
 #  and return to the public IP if the client cannot connect over GRE.
 dial_watch_tick() {
@@ -531,17 +602,32 @@ dial_watch_tick() {
     port=$(dial_current_port "$kind"); cur=$(dial_current_addr "$kind")
     [[ -n "$port" && -n "$gre" && -n "$pub" && "$gre" != "$pub" ]] || return 0
     svc=$(dial_service "$kind")
+    # dial.env names a client that no longer runs here (the engine was switched):
+    # restarting it would put a second client next to the live one
+    if ! systemctl is-enabled --quiet "$svc" 2>/dev/null; then
+        rm -f "$(dial_env_file)"
+        dial_env_ensure || true
+        return 0
+    fi
     if [[ "$cur" == "$gre" ]]; then
         rm -f "$(dial_streak_file)"
-        dial_connected "$cur" "$port" && return 0
-        dial_gre_usable "$gre" "$port" && return 0
+        dial_gre_lost "$kind" "$gre" "$pub" "$port" || return 0
+        # one bad moment is not a dead path, and a reconnect may be under way
+        sleep "$DIAL_RECHECK_SECS"
+        dial_gre_lost "$kind" "$gre" "$pub" "$port" || return 0
         dial_apply_addr "$kind" "$pub" "$port" || return 0
+        dial_flap_hold
         systemctl restart "$svc" >/dev/null 2>&1 || true
         log_msg "tunnel" "WARN" "GRE path to ${gre} dead; ${svc} now dials Iran public ${pub}:${port}" 2>/dev/null || true
         return 0
     fi
     [[ "$cur" == "$pub" ]] || return 0
     dial_hold_active && return 0
+    # the speed test chose this route: leave it only when it does not connect
+    if dial_public_faster "$gre" "$pub" && dial_connected "$pub" "$port"; then
+        rm -f "$(dial_streak_file)"
+        return 0
+    fi
     n=0
     if dial_gre_back_ok "$kind" "$gre" "$port"; then
         n=$(cat "$(dial_streak_file)" 2>/dev/null); [[ "$n" =~ ^[0-9]+$ ]] || n=0
@@ -559,6 +645,8 @@ dial_watch_tick() {
         sleep 1
     done
     if dial_connected "$gre" "$port"; then
+        n=$(cut -d' ' -f2 "$(dial_back_file)" 2>/dev/null); [[ "$n" =~ ^[0-9]$ ]] || n=0
+        echo "$(date +%s) $n" > "$(dial_back_file)" 2>/dev/null || true
         log_msg "tunnel" "INFO" "GRE path to ${gre} answers again; ${svc} is back on GRE" 2>/dev/null || true
         return 0
     fi

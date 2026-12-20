@@ -196,6 +196,53 @@ backhaul_ensure_tls() {
     fi
 }
 
+# Users per TCP connection of a mux transport (tcpmux, wsmux, wssmux). The core
+# puts up to 8 users on one connection: one lost packet then stalls all of them,
+# and they share one congestion window, so on a lossy or throttled path Backhaul
+# ran slower than FRP (one connection per user) with a jumping ping. 2 and not 1:
+# at 1 the core can lose track of a connection that died while it opened a stream.
+# Only the server reads it, so the two sides need not change together.
+BACKHAUL_MUX_CON=2
+
+# backhaul_tune_conf FILE: add the speed settings an older config lacks. The
+# operator's own values stay. Returns 0 when the file changed.
+backhaul_tune_conf() {
+    local f=$1 sec add="" tmp
+    [[ -f "$f" ]] || return 1
+    sec=$(grep -m1 -oE '^\[(server|client)\]' "$f") || return 1
+    grep -Eq '^[[:space:]]*skip_optz[[:space:]]*=' "$f" || add="skip_optz = true"
+    if [[ "$sec" == "[server]" ]] && grep -Eq '^[[:space:]]*transport[[:space:]]*=[[:space:]]*"(tcpmux|wsmux|wssmux)"' "$f" \
+        && ! grep -Eq '^[[:space:]]*mux_con[[:space:]]*=' "$f"; then
+        add="${add:+$add$'\n'}mux_con = ${BACKHAUL_MUX_CON}"
+    fi
+    [[ -n "$add" ]] || return 1
+    tmp=$(mktemp "${f}.XXXXXX") || return 1
+    ADD="$add" SEC="$sec" awk '{print} $0 == ENVIRON["SEC"] && !d {print ENVIRON["ADD"]; d = 1}' "$f" > "$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$f"
+}
+
+# backhaul_tune_existing: the same for the tunnels already on this server (run
+# by an update). Only a service whose config changed is restarted.
+backhaul_tune_existing() {
+    local f svc d="${BACKHAUL_CONFIG_DIR:-/etc/backhaul}"
+    for f in "$d"/config.toml "$d"/client.toml "$d"/server-*.toml "$d"/client-*.toml; do
+        backhaul_tune_conf "$f" || continue
+        case "$(basename "$f" .toml)" in
+            config) svc=backhaul-server ;;
+            client) svc=backhaul-client ;;
+            *) svc="backhaul-$(basename "$f" .toml)" ;;
+        esac
+        systemctl is-active --quiet "$svc" 2>/dev/null && systemctl restart "$svc" >/dev/null 2>&1
+        echo -e "${GREEN}[OK] ${svc}: faster Backhaul settings applied.${NC}"
+    done
+    # the core set this for the whole server at every start (skip_optz stops it)
+    if [[ "$(sysctl -n net.ipv4.tcp_notsent_lowat 2>/dev/null)" == "32768" ]]; then
+        sysctl -w net.ipv4.tcp_notsent_lowat=4294967295 >/dev/null 2>&1 || true
+    fi
+    return 0
+}
+
 backhaul_write_server_conf_v1() {
     local CONF_FILE="$1"
     local BIND_ADDR="$2"
@@ -221,7 +268,11 @@ sniffer = false
 web_port = 0
 sniffer_log = ""
 log_level = "info"
+skip_optz = true
 EOF
+    if [[ "$TRANSPORT" == *mux ]]; then
+        echo "mux_con = ${BACKHAUL_MUX_CON:-2}" >> "$CONF_FILE"
+    fi
     if backhaul_udp_wanted "$TRANSPORT"; then
         echo "accept_udp = true" >> "$CONF_FILE"
     fi
@@ -299,6 +350,7 @@ sniffer = false
 web_port = 0
 sniffer_log = ""
 log_level = "info"
+skip_optz = true
 EOF
 }
 

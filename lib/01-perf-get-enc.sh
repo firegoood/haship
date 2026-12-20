@@ -314,8 +314,10 @@ autopool_cpu_hot() {
 
 # Called once a minute from watchdog_tick. Spoke: size frpc poolCount from pool-full errors, user
 # conns and CPU/RAM; scale up x1.5 at once, scale down x0.8 only after AUTOPOOL_DOWN_QUIET quiet ticks.
-# A change reaches frpc via a restart (never frps) only when <AUTOPOOL_LOW_CONNS user conns are active
-# or errors are severe, and never within AUTOPOOL_COOLDOWN of the previous restart.
+# A change reaches frpc via a restart (never frps), and a restart cuts every user. So it happens only
+# with nobody connected, or to a bigger pool while users are being refused now (pool-full errors) and
+# <AUTOPOOL_LOW_CONNS conns are active or errors are severe; never within AUTOPOOL_COOLDOWN of the
+# previous one. Anything else waits: a server with 20-30 users used to go up and down every few minutes.
 # Hub: never restarts frps; it only raises maxPoolCount in the toml and flags frps_restart_needed.
 autopool_tick() {
     [[ "$(perf_get_auto_pool)" == "1" ]] || return 0
@@ -375,6 +377,8 @@ autopool_tick() {
         quiet=0
     elif (( errs > 0 )) || { (( active > pool )) && [[ "$hot" -eq 0 ]]; }; then
         quiet=0
+        # a smaller pool may still be waiting: grow from what frpc runs with
+        (( applied > pool )) && pool="$applied"
         new=$(( (pool * 3 + 1) / 2 ))
         (( new <= pool )) && new=$(( pool + 1 ))
         new=$(pool_clamp "$new" "$AUTOPOOL_MIN" "$hi")
@@ -416,14 +420,15 @@ autopool_tick() {
         local since=$(( now - last_restart ))
         if (( since < AUTOPOOL_COOLDOWN )); then
             decision="deferred"; reason="${reason}; cooldown $(( AUTOPOOL_COOLDOWN - since ))s left"
-        elif (( active < AUTOPOOL_LOW_CONNS )) || (( errs >= AUTOPOOL_SEVERE_ERRS )); then
+        elif (( active == 0 )) || { (( errs > 0 && pool > applied )) \
+            && (( active < AUTOPOOL_LOW_CONNS || errs >= AUTOPOOL_SEVERE_ERRS )); }; then
             autopool_set_toml_key "${CONFIG_DIR}/frpc.toml" transport.poolCount "$pool"
             systemctl restart frpc >/dev/null 2>&1 || true
             applied="$pool"; last_restart="$now"
             [[ "$decision" == "deferred" || "$decision" == "hold" ]] && decision="applied"
             reason="${reason}; frpc restarted"
         else
-            decision="deferred"; reason="${reason}; ${active} active conns, waiting for <${AUTOPOOL_LOW_CONNS}"
+            decision="deferred"; reason="${reason}; ${active} active conns, frpc is not restarted under them"
         fi
     fi
 
