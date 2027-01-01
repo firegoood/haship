@@ -1161,6 +1161,9 @@ type swapJob struct {
 var (
 	swapJobsMu sync.Mutex
 	swapJobs   = map[int]*swapJob{}
+	// swapPreparing is the tunnel whose swap is downloading/installing its
+	// engines before the job is registered (0: none).
+	swapPreparing int
 	// Waits and polls; vars so tests run in milliseconds.
 	swapVerifyWait  = 45 * time.Second
 	swapRevertWait  = 30 * time.Second
@@ -1302,10 +1305,17 @@ func waitLinked(t swapTunnel, to carrierChoice, wait time.Duration, askForeign b
 }
 
 func startSwap(t swapTunnel, to carrierChoice, manual bool) (*swapJob, error) {
-	return startSwapWith(t, to, manual, []string{"foreign", "local", "verify"}, func(j *swapJob) { runSwap(j, t, to, manual) })
+	return startSwapWith(t, to, manual, []string{"foreign", "local", "verify"}, func(j *swapJob) { runSwap(j, t, to, manual) }, false)
+}
+
+func startSwapPrepared(t swapTunnel, to carrierChoice, manual bool) (*swapJob, error) {
+	return startSwapWith(t, to, manual, []string{"foreign", "local", "verify"}, func(j *swapJob) { runSwap(j, t, to, manual) }, true)
 }
 
 func swapBusyErrLocked(id int) error {
+	if swapPreparing != 0 {
+		return fmt.Errorf("another tunnel's carrier swap is still being prepared; wait for it to finish")
+	}
 	if j := swapJobs[id]; j != nil && j.State == "running" {
 		return fmt.Errorf("a carrier swap of this tunnel is already running")
 	}
@@ -1317,19 +1327,38 @@ func swapBusyErrLocked(id int) error {
 	return nil
 }
 
-func swapBusyErr(id int) error {
+// reserveSwap marks tunnel id as preparing an engine install so no other swap
+// can start while the preparation is in flight.
+func reserveSwap(id int) error {
 	swapJobsMu.Lock()
 	defer swapJobsMu.Unlock()
-	return swapBusyErrLocked(id)
+	if err := swapBusyErrLocked(id); err != nil {
+		return err
+	}
+	swapPreparing = id
+	return nil
+}
+
+func releaseSwap(id int) {
+	swapJobsMu.Lock()
+	if swapPreparing == id {
+		swapPreparing = 0
+	}
+	swapJobsMu.Unlock()
 }
 
 // startSwapWith starts a swap job of tunnel t with the given steps and runs
 // run in the background (the IPv6 GRE Forward swap has steps of its own).
-func startSwapWith(t swapTunnel, to carrierChoice, manual bool, steps []string, run func(j *swapJob)) (*swapJob, error) {
-	if err := swapBusyErr(t.ID); err != nil {
-		return nil, err
-	}
+// prepared means the caller already reserved the swap and prepared the engines.
+func startSwapWith(t swapTunnel, to carrierChoice, manual bool, steps []string, run func(j *swapJob), prepared bool) (*swapJob, error) {
 	swapJobsMu.Lock()
+	if prepared {
+		if swapPreparing != t.ID {
+			swapJobsMu.Unlock()
+			return nil, fmt.Errorf("the swap preparation was cancelled")
+		}
+		swapPreparing = 0
+	}
 	if err := swapBusyErrLocked(t.ID); err != nil {
 		swapJobsMu.Unlock()
 		return nil, err
@@ -1598,17 +1627,19 @@ func startSwapOn(w http.ResponseWriter, r *http.Request, t swapTunnel, to carrie
 	if to.Engine != "frp" && t.Current.Engine == "frp" && !hasPro(proBackhaul) && proRequired(w, r, proBackhaul, "Backhaul") {
 		return
 	}
-	if err := swapBusyErr(t.ID); err != nil {
+	if err := reserveSwap(t.ID); err != nil {
 		writeAPIError(w, r, "E-ACTION-01", err.Error())
 		return
 	}
 	// Install what is missing for the new engine on both servers while the
 	// tunnel is still up, before anything switches.
 	if err := prepareSwapEngines(t, to, manual); err != nil {
+		releaseSwap(t.ID)
 		writeAPIError(w, r, "E-ENGINE-01", err.Error())
 		return
 	}
-	if _, err := startSwap(t, to, manual); err != nil {
+	if _, err := startSwapPrepared(t, to, manual); err != nil {
+		releaseSwap(t.ID)
 		writeAPIError(w, r, "E-ACTION-01", err.Error())
 		return
 	}
@@ -1716,14 +1747,22 @@ func prepareSwapEngines(t swapTunnel, to carrierChoice, manual bool) error {
 		return nil
 	}
 	if _, err := swapCall(t, "POST", "/api/peer/prepare-engine", map[string]string{"engine": to.Engine}, 5*time.Minute); err != nil {
-		if strings.Contains(err.Error(), "HTTP 404") {
-			// Distinguish an older panel (other peer routes still answer with
-			// the same secret) from a rejected secret, which is also a bare 404.
+		errStr := err.Error()
+		// An older panel has no prepare-engine route and answers 404. Wrong
+		// peer secrets also get a bare 404, so ask another peer route that the
+		// older panel has: if it answers with the same secret, this is an old
+		// panel and it will check the engine itself.
+		// The error may be overwritten by a later unreachable URL after a 404,
+		// hence also probe when the reported error is not an HTTP answer.
+		probe := strings.Contains(errStr, "HTTP 404") || !strings.Contains(errStr, "HTTP ")
+		if probe {
 			if _, perr := swapCall(t, "POST", "/api/peer/ping", nil, 15*time.Second); perr == nil {
 				log.Printf("carrier swap: older foreign panel has no prepare-engine route; it will check the engine itself")
 				return nil
 			}
-			return fmt.Errorf("the foreign server rejected the prepare request (wrong Peer Link secret or an old panel): %v; nothing was changed", err)
+			if strings.Contains(errStr, "HTTP 404") {
+				return fmt.Errorf("the foreign server rejected the prepare request (wrong Peer Link secret or an old panel): %v; nothing was changed", err)
+			}
 		}
 		return fmt.Errorf("the foreign server could not prepare %s: %v; nothing was changed", to.Engine, err)
 	}

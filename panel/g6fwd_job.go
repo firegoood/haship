@@ -614,7 +614,7 @@ func g6TunnelPorts(t swapTunnel) ([]g6Port, error) {
 
 // startG6Swap moves tunnel t onto an IPv6 GRE Forward link (the swap dialog).
 func startG6Swap(t swapTunnel, to carrierChoice) (*swapJob, error) {
-	return startSwapWith(t, to, false, []string{"check", "foreign", "local", "verify", "confirm"}, func(j *swapJob) { runG6Swap(j, t) })
+	return startSwapWith(t, to, false, []string{"check", "foreign", "local", "verify", "confirm"}, func(j *swapJob) { runG6Swap(j, t) }, false)
 }
 
 func runG6Swap(j *swapJob, t swapTunnel) {
@@ -722,7 +722,7 @@ func startG6SwapBack(t swapTunnel, l g6Link) (*swapJob, error) {
 		saveSwapState(t.ID, t.Current.ID())
 		j.finish("ok", "")
 		go runTunnelHealthOnce()
-	})
+	}, false)
 }
 
 // ---- background watch ----

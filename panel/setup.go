@@ -845,22 +845,14 @@ func handleSetupPost(w http.ResponseWriter, r *http.Request) {
 	// Auto-configure peer synchronization link
 	if body.Role == "iran" && token != "" {
 		oldPeer := loadPeerConfig()
-		pcfg := oldPeer
-		pcfg.Role = "master"
-		pcfg.PeerSecret = token
-		if body.PeerGre != "" {
-			pcfg.InternalIP = body.PeerGre
-		}
-		_ = savePeerConfig(pcfg)
 		// Setting up Iran again sends the new setup to the foreign server it
 		// was linked to; that server applies it itself. The push uses the old
 		// secret (the foreign side still knows that one) while the bundle
 		// carries the new token. A never-linked server still pastes the bundle,
 		// and a setup for a different foreign server does not overwrite the
 		// old one that is no longer linked.
-		sameForeign := true
+		sameForeign := false
 		if oldPeer.PeerURL != "" {
-			sameForeign = false
 			u := oldPeer.PeerURL
 			if !strings.Contains(u, "://") {
 				u = "http://" + u
@@ -869,6 +861,24 @@ func handleSetupPost(w http.ResponseWriter, r *http.Request) {
 				sameForeign = CleanHost(pu.Hostname()) == CleanHost(body.RemotePub)
 			}
 		}
+		_ = updatePeerConfig(func(pcfg *PeerConfig) {
+			pcfg.Role = "master"
+			pcfg.PeerSecret = token
+			if body.PeerGre != "" {
+				pcfg.InternalIP = body.PeerGre
+			}
+			if !sameForeign {
+				// The old foreign panel's URL, base path, IPv6 and TLS pin do
+				// not belong to the new server; the new handshake fills them in.
+				pcfg.PeerURL = ""
+				pcfg.PeerBasePath = ""
+				pcfg.TLSFingerprint = ""
+				pcfg.PeerIP6 = ""
+				pcfg.IsConnected = false
+				pcfg.LatencyMs = 0
+				pcfg.LastSync = ""
+			}
+		})
 		if bundle != "" && oldPeer.PeerURL != "" && oldPeer.PeerSecret != "" && sameForeign {
 			if _, perr := pushSetupToLinkedForeign(oldPeer, bundle); perr != nil {
 				log.Printf("[setup] linked foreign server was not updated: %v", perr)
@@ -912,41 +922,53 @@ func finishForeignSetup(body setupRequest) {
 		}
 		_ = savePerfConfig(pc)
 	}
-	pcfg := loadPeerConfig()
-	pcfg.Role = "worker"
-	if body.Token != "" {
-		pcfg.PeerSecret = body.Token
-	}
-	if body.PeerGre != "" {
-		pcfg.InternalIP = body.PeerGre
-	}
-	if body.RemotePub != "" {
-		// The master's panel port is unknown here (each panel picks its
-		// own); keep the port/scheme already learned from a previous link
-		// when there is one, otherwise sendToPeer tries the usual ports and
-		// the handshake reply records the real port.
-		scheme := "http"
-		port := ""
-		if old := strings.TrimSpace(pcfg.PeerURL); old != "" {
-			u := old
-			if !strings.Contains(u, "://") {
-				u = "http://" + u
-			}
-			if pu, err := url.Parse(u); err == nil && CleanHost(pu.Hostname()) == CleanHost(body.RemotePub) {
-				if pu.Scheme == "https" {
-					scheme = "https"
+	_ = updatePeerConfig(func(pcfg *PeerConfig) {
+		pcfg.Role = "worker"
+		if body.Token != "" {
+			pcfg.PeerSecret = body.Token
+		}
+		if body.PeerGre != "" {
+			pcfg.InternalIP = body.PeerGre
+		}
+		if body.RemotePub != "" {
+			// The master's panel port is unknown here (each panel picks its
+			// own); keep the port/scheme already learned from a previous link
+			// when there is one, otherwise sendToPeer tries the usual ports and
+			// the handshake reply records the real port.
+			scheme := "http"
+			port := ""
+			sameHost := false
+			if old := strings.TrimSpace(pcfg.PeerURL); old != "" {
+				u := old
+				if !strings.Contains(u, "://") {
+					u = "http://" + u
 				}
-				port = pu.Port()
+				if pu, err := url.Parse(u); err == nil && CleanHost(pu.Hostname()) == CleanHost(body.RemotePub) {
+					sameHost = true
+					if pu.Scheme == "https" {
+						scheme = "https"
+					}
+					port = pu.Port()
+				}
+			}
+			if !sameHost {
+				// A different master server: drop what was learned from the old
+				// one (TLS pin, base path, IPv6) so the new handshake can pin it.
+				pcfg.PeerBasePath = ""
+				pcfg.TLSFingerprint = ""
+				pcfg.PeerIP6 = ""
+				pcfg.IsConnected = false
+				pcfg.LatencyMs = 0
+				pcfg.LastSync = ""
+			}
+			host := urlHost(body.RemotePub)
+			if p, err := strconv.Atoi(port); err == nil && p > 0 && p <= 65535 {
+				pcfg.PeerURL = scheme + "://" + hostPort(host, p)
+			} else {
+				pcfg.PeerURL = scheme + "://" + host
 			}
 		}
-		host := urlHost(body.RemotePub)
-		if p, err := strconv.Atoi(port); err == nil && p > 0 && p <= 65535 {
-			pcfg.PeerURL = scheme + "://" + hostPort(host, p)
-		} else {
-			pcfg.PeerURL = scheme + "://" + host
-		}
-	}
-	_ = savePeerConfig(pcfg)
+	})
 
 	go func() {
 		for attempt := 1; attempt <= 6; attempt++ {
