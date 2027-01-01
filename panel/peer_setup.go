@@ -24,6 +24,24 @@ import (
 	"time"
 )
 
+// localDialMode keeps a manual route setting (gre/public) across an automatic
+// foreign re-setup; without a saved dial.env it is auto.
+func localDialMode() string {
+	data, err := os.ReadFile(filepath.Join(frpDir, "dial.env"))
+	if err != nil {
+		return "auto"
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "DIAL_MODE="); ok {
+			v = strings.TrimSpace(v)
+			if validDialMode(v) {
+				return v
+			}
+		}
+	}
+	return "auto"
+}
+
 func normalizeTunnelEngineName(engine string) string {
 	switch strings.ToLower(strings.TrimSpace(engine)) {
 	case "", "frp":
@@ -42,7 +60,10 @@ func localIsIranSide() bool {
 	if len(loadPeers()) > 0 {
 		return true
 	}
-	return loadPeerConfig().Role == "master"
+	// Only trust a saved peer_link.json here: defaultPeerConfig() guesses the
+	// role for a file that does not exist and can call a CLI-set-up foreign
+	// server "master".
+	return fileExists(peerConfigFile()) && loadPeerConfig().Role == "master"
 }
 
 // downloadEngineCore runs `hashem download-cores frp|backhaul` to install a
@@ -191,7 +212,7 @@ func handlePeerPrepareEngine(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Engine string `json:"engine"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
 		writeAPIError(w, r, "E-ACTION-01", "invalid request json")
 		return
 	}
@@ -225,13 +246,17 @@ func handlePeerSetupForeign(w http.ResponseWriter, r *http.Request) {
 		Hint   string `json:"hint,omitempty"`
 		Msg    string `json:"msg,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
 		writeAPIError(w, r, "E-SETUP-01", "")
 		return
 	}
 	body.Bundle = strings.TrimSpace(body.Bundle)
 	if body.Bundle == "" || !isBundle(body.Bundle) {
 		writeAPIError(w, r, "E-SETUP-08", "bad setup bundle")
+		return
+	}
+	if len(body.Bundle) > maxBundleLen {
+		writeAPIError(w, r, "E-SETUP-09", "")
 		return
 	}
 	b, err := ParseBundle(body.Bundle)
@@ -246,12 +271,29 @@ func handlePeerSetupForeign(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, r, "E-SETUP-02", "this server is the Iran side; setup-foreign only runs on a foreign server")
 		return
 	}
+	// Same gates as a pasted bundle on /api/setup (only the first tunnel is
+	// replaced here; extra hubs this server serves stay as they are).
+	if hubs := readJoinedHubs(); len(hubs) > 0 {
+		if !hasFirstTunnel(localStatus()) && proRequired(w, r, "cluster", "Serving several Iran hubs") {
+			return
+		}
+		for _, h := range hubs {
+			if h.IranPub == b.IranPub {
+				writeAPIError(w, r, "E-PEER-08", "this server already serves the Iran hub "+h.IranPub+" ("+h.Name+")")
+				return
+			}
+		}
+	}
 	localPub := detectPublicIP()
 	if net.ParseIP(localPub) == nil {
 		localPub = savedPublicIP()
 	}
 	if net.ParseIP(localPub) == nil {
 		writeAPIError(w, r, "E-SETUP-03", "could not detect this server's public IP")
+		return
+	}
+	if b.Engine != "backhaul" && !isV4(localPub) {
+		writeAPIError(w, r, "E-SETUP-04", "a tunnel over GRE needs the IPv4 addresses of both servers; for IPv6 use Backhaul without GRE")
 		return
 	}
 	ports := b.Ports
@@ -283,7 +325,13 @@ func handlePeerSetupForeign(w http.ResponseWriter, r *http.Request) {
 		Token:      b.Token,
 		OrigBundle: body.Bundle,
 		Force:      true,
-		Dial:       "auto",
+		Dial:       localDialMode(),
+	}
+	if b.Engine == "" || b.Engine == "frp" {
+		// The bundle does not carry the foreign side's performance options;
+		// keep what this server already uses instead of resetting them to off.
+		pc := loadPerfConfig()
+		req.UseEncryption, req.UseCompression, req.ProxyProtocol = pc.ProxyEncryption, pc.ProxyCompression, pc.ProxyProtocol
 	}
 	applyBundle(&req, b)
 	req.Role = "foreign"

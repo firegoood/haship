@@ -636,19 +636,7 @@
       "handler": "handleDialPost",
       "pro_feature": null,
       "request_fields": [
-        "configured",
-        "duration_ms",
-        "engine",
-        "frp_up",
-        "gre_expected",
-        "interface_up",
-        "mode",
-        "peer_gre_ip",
-        "peer_public_ip",
-        "ping_result",
-        "role",
-        "timestamp",
-        "tunnel_name"
+        "mode"
       ]
     },
     {

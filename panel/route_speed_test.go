@@ -109,6 +109,21 @@ func TestHandlePeerSpeedEndpoints(t *testing.T) {
 	}
 }
 
+func TestParseShellDialResult(t *testing.T) {
+	if v, ok := parseShellDialResult("noise\nresult=moved\n"); !ok || v != "moved" {
+		t.Fatalf("got %q %v", v, ok)
+	}
+	if v, ok := parseShellDialResult("result=reverted\n"); !ok || v != "reverted" {
+		t.Fatalf("got %q %v", v, ok)
+	}
+	if v, ok := parseShellDialResult("result=\n"); !ok || v != "" {
+		t.Fatalf("empty result must be seen but empty: %q %v", v, ok)
+	}
+	if v, ok := parseShellDialResult("nothing here"); ok || v != "" {
+		t.Fatalf("no result line: %q %v", v, ok)
+	}
+}
+
 func TestDialSpeedResultPersistence(t *testing.T) {
 	t.Cleanup(func() { _ = os.Remove(dialSpeedPath()) })
 	r := &dialSpeedResult{At: "2026-01-01 00:00:00", AtUnix: 1767225600,

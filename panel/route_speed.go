@@ -310,6 +310,9 @@ func (zeroFillReader) Read(p []byte) (int, error) {
 
 func dialSpeedClient(c *PeerConfig, keepAlive bool) *http.Client {
 	cc := *c
+	if cc.TLSFingerprint == "" {
+		cc.TLSFingerprint = loadPeerConfig().TLSFingerprint
+	}
 	tr := &http.Transport{
 		DialContext:       (&net.Dialer{Timeout: 1500 * time.Millisecond}).DialContext,
 		TLSClientConfig:   peerTLSConfig(&cc),
@@ -464,17 +467,18 @@ func measureDialSide(base, secret string, c PeerConfig) dialSpeedSide {
 	return s
 }
 
-func parseShellDialResult(out string) string {
+func parseShellDialResult(out string) (string, bool) {
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "result=") {
-			v := strings.TrimPrefix(line, "result=")
+			v := strings.TrimSpace(strings.TrimPrefix(line, "result="))
 			if f := strings.Fields(v); len(f) > 0 {
-				return f[0]
+				return f[0], true
 			}
+			return "", true
 		}
 	}
-	return ""
+	return "", false
 }
 
 func runDialSpeedTest(fresh, automatic bool) (*dialSpeedResult, error) {
@@ -497,6 +501,13 @@ func runDialSpeedTest(fresh, automatic bool) (*dialSpeedResult, error) {
 		return nil, errors.New("this server has no route to choose (not a foreign server with GRE)")
 	}
 	c := loadPeerConfig()
+	if !fileExists(peerConfigFile()) {
+		// A server set up from the CLI has no peer_link.json; its tunnel token
+		// is in the client config and is the secret the Iran peer API accepts.
+		if _, uplinks := setupPlanTokens(); uplinks[1] != "" {
+			c.PeerSecret = uplinks[1]
+		}
+	}
 	if c.PeerSecret == "" {
 		return nil, errors.New("the Peer Link secret is not configured")
 	}
@@ -564,12 +575,18 @@ func runDialSpeedTest(fresh, automatic bool) (*dialSpeedResult, error) {
 	res.Verdict = verdict
 	greScore, pubScore := dialSpeedScore(res.Gre), dialSpeedScore(res.Public)
 	out, err := runHashemDialTimeout(2*time.Minute, "speed", verdict, formatDialMbps(greScore), formatDialMbps(pubScore))
-	res.Applied = parseShellDialResult(out)
-	if err != nil && res.Applied == "" {
-		res.Error = "applying the route failed: " + truncateForError([]byte(out))
-	}
-	if res.Applied == "" && res.Error == "" {
-		res.Applied = "same"
+	applied, saw := parseShellDialResult(out)
+	if err == nil && saw && applied != "" {
+		res.Applied = applied
+	} else {
+		detail := truncateForError([]byte(out))
+		if detail == "" && err != nil {
+			detail = err.Error()
+		}
+		res.Error = "applying the route failed"
+		if detail != "" {
+			res.Error += ": " + detail
+		}
 	}
 	saveDialSpeed(res)
 	return res, nil
@@ -630,6 +647,42 @@ func startDialSpeedScheduler() {
 	}()
 }
 
+// GET /api/dial: current route status plus the last speed test.
+func handleDialGet(w http.ResponseWriter, r *http.Request) {
+	out, _ := runHashemDial("status")
+	st := parseDialStatus(out)
+	st["speed"] = loadDialSpeed()
+	st["speed_running"] = dialSpeedIsRunning()
+	writeJSON(w, st)
+}
+
+// POST /api/dial: set the route mode (auto/gre/public).
+func handleDialPost(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Mode string `json:"mode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+		writeAPIError(w, r, "E-ACTION-01", "invalid json")
+		return
+	}
+	b.Mode = strings.ToLower(strings.TrimSpace(b.Mode))
+	if !validDialMode(b.Mode) {
+		writeAPIError(w, r, "E-ACTION-01", "mode must be auto, gre or public")
+		return
+	}
+	out, err := runHashemDial(b.Mode)
+	if err != nil {
+		writeAPIError(w, r, "E-ACTION-01", "dial change failed: "+out)
+		return
+	}
+	st, _ := runHashemDial("status")
+	res := parseDialStatus(st)
+	res["ok"] = true
+	res["speed"] = loadDialSpeed()
+	res["speed_running"] = dialSpeedIsRunning()
+	writeJSON(w, res)
+}
+
 // POST /api/dial/speed: test both routes now and apply the faster one when the
 // route is on Auto. Returns the route status plus speed and ok=false with the
 // reason when the Iran panel could not be reached on both addresses (the
@@ -644,6 +697,7 @@ func handleDialSpeed(w http.ResponseWriter, r *http.Request) {
 	out := parseDialStatus(stOut)
 	out["ok"] = res.Error == ""
 	out["speed"] = res
+	out["speed_running"] = dialSpeedIsRunning()
 	if res.Error != "" {
 		out["error"] = res.Error
 	}

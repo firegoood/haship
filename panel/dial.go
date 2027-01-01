@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"strings"
@@ -55,36 +53,4 @@ func parseDialStatus(out string) map[string]any {
 	return m
 }
 
-func handleDialGet(w http.ResponseWriter, r *http.Request) {
-	out, _ := runHashemDial("status")
-	st := parseDialStatus(out)
-	st["speed"] = loadDialSpeed()
-	st["speed_running"] = dialSpeedIsRunning()
-	writeJSON(w, st)
-}
-
 func validDialMode(m string) bool { return m == "auto" || m == "gre" || m == "public" }
-
-func handleDialPost(w http.ResponseWriter, r *http.Request) {
-	var b struct {
-		Mode string `json:"mode"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
-		writeAPIError(w, r, "E-ACTION-01", "invalid json")
-		return
-	}
-	b.Mode = strings.ToLower(strings.TrimSpace(b.Mode))
-	if !validDialMode(b.Mode) {
-		writeAPIError(w, r, "E-ACTION-01", "mode must be auto, gre or public")
-		return
-	}
-	out, err := runHashemDial(b.Mode)
-	if err != nil {
-		writeAPIError(w, r, "E-ACTION-01", "dial change failed: "+out)
-		return
-	}
-	st, _ := runHashemDial("status")
-	res := parseDialStatus(st)
-	res["ok"] = true
-	writeJSON(w, res)
-}

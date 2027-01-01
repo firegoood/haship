@@ -855,8 +855,20 @@ func handleSetupPost(w http.ResponseWriter, r *http.Request) {
 		// Setting up Iran again sends the new setup to the foreign server it
 		// was linked to; that server applies it itself. The push uses the old
 		// secret (the foreign side still knows that one) while the bundle
-		// carries the new token. A never-linked server still pastes the bundle.
-		if bundle != "" && oldPeer.PeerURL != "" && oldPeer.PeerSecret != "" {
+		// carries the new token. A never-linked server still pastes the bundle,
+		// and a setup for a different foreign server does not overwrite the
+		// old one that is no longer linked.
+		sameForeign := true
+		if oldPeer.PeerURL != "" {
+			u := oldPeer.PeerURL
+			if !strings.Contains(u, "://") {
+				u = "http://" + u
+			}
+			if pu, perr := url.Parse(u); perr == nil && pu.Hostname() != "" {
+				sameForeign = CleanHost(pu.Hostname()) == CleanHost(body.RemotePub)
+			}
+		}
+		if bundle != "" && oldPeer.PeerURL != "" && oldPeer.PeerSecret != "" && sameForeign {
 			if _, perr := pushSetupToLinkedForeign(oldPeer, bundle); perr != nil {
 				log.Printf("[setup] linked foreign server was not updated: %v", perr)
 				steps = append(steps, "Foreign server was not updated automatically: "+perr.Error())

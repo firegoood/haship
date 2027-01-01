@@ -1752,9 +1752,11 @@ func relaySwapToIran(w http.ResponseWriter, r *http.Request, to carrierChoice) {
 	if backhaulLocked(to.Engine) && proRequired(w, r, proBackhaul, "Backhaul") {
 		return
 	}
-	if _, err := prepareEngineLocal(to.Engine); err != nil {
-		writeAPIError(w, r, "E-ENGINE-01", err.Error()+"; nothing was changed")
-		return
+	if to.Engine != "g6fwd" {
+		if _, err := prepareEngineLocal(to.Engine); err != nil {
+			writeAPIError(w, r, "E-ENGINE-01", err.Error()+"; nothing was changed")
+			return
+		}
 	}
 	status, data, err := peerCallJSON("POST", "/api/peer/swap-request", map[string]string{"carrier": to.ID()}, 6*time.Minute)
 	switch {
