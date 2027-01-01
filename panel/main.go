@@ -104,7 +104,7 @@ var (
 	cfg panelConfig
 	// panelVersion is set at release build time:
 	// go build -ldflags "-X main.panelVersion=v3.0.1"
-	panelVersion = "v3.3.2"
+	panelVersion = "v3.4.1"
 	// panelMux is shared between the HTTP listener and the HTTPS listener.
 	panelMux *http.ServeMux
 )
@@ -763,6 +763,7 @@ func main() {
 	mountDebug(mux, base)
 	mux.HandleFunc("GET "+base+"/api/dial", requireAuth(handleDialGet))
 	mux.HandleFunc("POST "+base+"/api/dial", requireAuth(requireCSRF(handleDialPost)))
+	mux.HandleFunc("POST "+base+"/api/dial/speed", requireAuth(requireCSRF(handleDialSpeed)))
 	mux.HandleFunc("GET "+base+"/api/support", requireAuth(handleSupport))
 	mux.HandleFunc("POST "+base+"/api/support", requireAuth(requireCSRF(handleSupport)))
 	mux.HandleFunc("GET "+base+"/api/doctor", requireAuth(handleDoctorGet))
@@ -874,6 +875,7 @@ func main() {
 	go startNodeBackups()
 	go startLimitsLoop()
 	go startDoctorScheduler()
+	go startDialSpeedScheduler()
 	go func() {
 		cc := loadCarrierConfig()
 		if strings.HasPrefix(cc.ActiveCarrier, "wss") {

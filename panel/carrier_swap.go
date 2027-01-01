@@ -1583,12 +1583,10 @@ func startSwapOn(w http.ResponseWriter, r *http.Request, t swapTunnel, to carrie
 	if to.Engine != "frp" && t.Current.Engine == "frp" && !hasPro(proBackhaul) && proRequired(w, r, proBackhaul, "Backhaul") {
 		return
 	}
-	bin := "frps"
-	if to.Engine != "frp" {
-		bin = "backhaul"
-	}
-	if !engineBinaryPresent(bin) {
-		writeAPIError(w, r, "E-ENGINE-01", bin+" is not installed on this server (install it with `hashem` first); nothing was changed")
+	// Install what is missing for the new engine on both servers while the
+	// tunnel is still up, before anything switches.
+	if err := prepareSwapEngines(t, to, manual); err != nil {
+		writeAPIError(w, r, "E-ENGINE-01", err.Error())
 		return
 	}
 	if _, err := startSwap(t, to, manual); err != nil {
@@ -1688,6 +1686,26 @@ func peerAnswerErr(data []byte) error {
 	return fmt.Errorf("the Iran server answered: %s", truncateForError(data))
 }
 
+// prepareSwapEngines installs what is missing for the new engine on this
+// server and, unless the swap is manual, on the foreign server too. The
+// tunnel stays up during this; nothing is switched yet.
+func prepareSwapEngines(t swapTunnel, to carrierChoice, manual bool) error {
+	if _, err := prepareEngineLocal(to.Engine); err != nil {
+		return fmt.Errorf("%v; nothing was changed", err)
+	}
+	if manual {
+		return nil
+	}
+	if _, err := swapCall(t, "POST", "/api/peer/prepare-engine", map[string]string{"engine": to.Engine}, 5*time.Minute); err != nil {
+		if strings.Contains(err.Error(), "HTTP 404") {
+			log.Printf("carrier swap: older foreign panel has no prepare-engine route; it will check the engine itself")
+			return nil
+		}
+		return fmt.Errorf("the foreign server could not prepare %s: %v; nothing was changed", to.Engine, err)
+	}
+	return nil
+}
+
 // foreignSwapView is the swap dialog on a foreign server: the Iran server's
 // view of this tunnel, minus what this server lacks.
 func foreignSwapView(id int, probe bool) map[string]any {
@@ -1734,15 +1752,11 @@ func relaySwapToIran(w http.ResponseWriter, r *http.Request, to carrierChoice) {
 	if backhaulLocked(to.Engine) && proRequired(w, r, proBackhaul, "Backhaul") {
 		return
 	}
-	bin := "frpc"
-	if to.Engine != "frp" {
-		bin = "backhaul"
-	}
-	if !engineBinaryPresent(bin) {
-		writeAPIError(w, r, "E-ENGINE-01", bin+" is not installed on this server (install it with `hashem` first); nothing was changed")
+	if _, err := prepareEngineLocal(to.Engine); err != nil {
+		writeAPIError(w, r, "E-ENGINE-01", err.Error()+"; nothing was changed")
 		return
 	}
-	status, data, err := peerCallJSON("POST", "/api/peer/swap-request", map[string]string{"carrier": to.ID()}, 20*time.Second)
+	status, data, err := peerCallJSON("POST", "/api/peer/swap-request", map[string]string{"carrier": to.ID()}, 6*time.Minute)
 	switch {
 	case err != nil:
 		writeAPIError(w, r, "E-ACTION-01", "the Iran server's panel cannot be reached from here ("+err.Error()+"): swap the carrier from the Iran server")

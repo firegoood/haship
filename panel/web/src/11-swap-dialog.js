@@ -3,8 +3,27 @@ let _sw = null;          // {id, info, sel, follow, followErr, manual, job}
 const _swJobs = {};      // tunnel id -> last job seen (drives the Carriers card)
 let _swTimer = null;
 
-async function openSwap(id) {
-  _sw = { id, info: null, sel: '', follow: null, followErr: '', manual: false, job: null };
+function swSelectionAllowed(info, sel) {
+  if (!sel || !info || !info.tunnel) return false;
+  if (sel === info.current) return false;
+  for (const f of SW_FAMS) {
+    if (!sel.startsWith(f.eng + ':')) continue;
+    const name = sel.slice(f.eng.length + 1);
+    if (!f.opts.some(o => o[0] === name)) return false;
+    if (f.eng === 'g6fwd') {
+      if (info.ipv6 && !info.ipv6.local) return false;
+    } else if (info.underlying) {
+      if (sel !== info.underlying) return false;
+    } else if (f.gre && !info.tunnel.gre_ok) return false;
+    else if (!(f.eng === 'frp' ? (info.bins && info.bins.frps) : (info.bins && info.bins.backhaul))) return false;
+    if (f.pro && !(f.eng === 'g6fwd' ? info.g6_pro : info.backhaul_pro)) return false;
+    return true;
+  }
+  return false;
+}
+
+async function openSwap(id, preselect) {
+  _sw = { id, info: null, sel: preselect || '', follow: null, followErr: '', manual: false, job: null };
   $('swapTitle').textContent = tr('', 'Swap carrier');
   $('swapBody').innerHTML = `<div class="sw-load"><span class="ent-spinner"></span> ${esc(tr('', 'Loading…'))}</div>`;
   swFoot();
@@ -22,6 +41,7 @@ async function openSwap(id) {
     return;
   }
   _sw.info = r;
+  if (_sw.sel && !swSelectionAllowed(r, _sw.sel)) _sw.sel = '';
   $('swapTitle').textContent = tr('', 'Swap carrier') + ' — ' + r.tunnel.name;
   if (r.job && r.job.state === 'running') {
     _sw.job = r.job;

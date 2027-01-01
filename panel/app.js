@@ -6146,8 +6146,27 @@ let _sw = null;          // {id, info, sel, follow, followErr, manual, job}
 const _swJobs = {};      // tunnel id -> last job seen (drives the Carriers card)
 let _swTimer = null;
 
-async function openSwap(id) {
-  _sw = { id, info: null, sel: '', follow: null, followErr: '', manual: false, job: null };
+function swSelectionAllowed(info, sel) {
+  if (!sel || !info || !info.tunnel) return false;
+  if (sel === info.current) return false;
+  for (const f of SW_FAMS) {
+    if (!sel.startsWith(f.eng + ':')) continue;
+    const name = sel.slice(f.eng.length + 1);
+    if (!f.opts.some(o => o[0] === name)) return false;
+    if (f.eng === 'g6fwd') {
+      if (info.ipv6 && !info.ipv6.local) return false;
+    } else if (info.underlying) {
+      if (sel !== info.underlying) return false;
+    } else if (f.gre && !info.tunnel.gre_ok) return false;
+    else if (!(f.eng === 'frp' ? (info.bins && info.bins.frps) : (info.bins && info.bins.backhaul))) return false;
+    if (f.pro && !(f.eng === 'g6fwd' ? info.g6_pro : info.backhaul_pro)) return false;
+    return true;
+  }
+  return false;
+}
+
+async function openSwap(id, preselect) {
+  _sw = { id, info: null, sel: preselect || '', follow: null, followErr: '', manual: false, job: null };
   $('swapTitle').textContent = tr('', 'Swap carrier');
   $('swapBody').innerHTML = `<div class="sw-load"><span class="ent-spinner"></span> ${esc(tr('', 'Loading…'))}</div>`;
   swFoot();
@@ -6165,6 +6184,7 @@ async function openSwap(id) {
     return;
   }
   _sw.info = r;
+  if (_sw.sel && !swSelectionAllowed(r, _sw.sel)) _sw.sel = '';
   $('swapTitle').textContent = tr('', 'Swap carrier') + ' — ' + r.tunnel.name;
   if (r.job && r.job.state === 'running') {
     _sw.job = r.job;
@@ -8184,12 +8204,11 @@ if ($('wdSaveRestartSchedBtn')) {
 
 if ($('wdRestartTunnelNowBtn')) {
   $('wdRestartTunnelNowBtn').onclick = async () => {
-    const ok = await entConfirm({
-      title: 'Restart Tunnel Services?',
-      body: 'This restarts the GRE interfaces, and on a foreign server its engine too. Connections passing through them drop for a few seconds. The web panel stays online.',
-      yesText: 'Restart Tunnel',
-      noText: 'Cancel'
-    });
+    const ok = await entConfirm(
+      'Restart Tunnel Services?',
+      'This restarts the GRE interfaces, and on a foreign server its engine too. Connections passing through them drop for a few seconds. The web panel stays online.',
+      'Restart Tunnel'
+    );
     if (!ok) return;
     setBtnLoading($('wdRestartTunnelNowBtn'), true, 'Restarting…');
     try {
@@ -9810,6 +9829,46 @@ async function loadDial() {
   try { _dial = await api('/api/dial'); dialRender(); return true; }
   catch (e) { reportErr('dial', e); return false; }
 }
+function dialSpeedSideLine(name, s) {
+  const row = document.createElement('div');
+  row.className = 'dial-speed-row';
+  if (s && s.ok) {
+    row.textContent = name + ': \u2193 ' + Number(s.down_mbps || 0).toFixed(1) + ' Mbps \u00b7 \u2191 ' +
+      Number(s.up_mbps || 0).toFixed(1) + ' Mbps \u00b7 ' + Math.round(Number(s.rtt_ms || 0)) + ' ms';
+  } else {
+    row.textContent = name + ': ' + ((s && s.error) || tr('', 'Not reachable'));
+  }
+  return row;
+}
+function dialSpeedRender(d) {
+  const box = $('dialSpeedBox'); if (!box) return;
+  const s = d && d.speed;
+  if (!s) { box.hidden = true; box.textContent = ''; return; }
+  box.hidden = false; box.textContent = '';
+  const head = document.createElement('div');
+  head.className = 'dial-speed-head';
+  head.textContent = tr('', 'Route speed') + (s.at ? ' \u00b7 ' + s.at : '');
+  box.appendChild(head);
+  box.appendChild(dialSpeedSideLine(tr('', 'GRE inner IP'), s.gre));
+  box.appendChild(dialSpeedSideLine(tr('', 'Public IP'), s.public));
+  const note = document.createElement('div');
+  note.className = 'dial-speed-note' + (s.error ? ' warn' : '');
+  if (s.error) {
+    note.textContent = s.error;
+  } else if (s.faster) {
+    const fastName = s.faster === 'public' ? tr('', 'Public IP') : tr('', 'GRE inner IP');
+    let txt = tr('', 'Faster route') + ': ' + fastName;
+    if (s.applied === 'moved') txt += ' \u00b7 ' + tr('', 'Route moved to the faster address');
+    else if (s.applied === 'reverted') txt += ' \u00b7 ' + tr('', 'The new route did not connect; the old route was put back');
+    else if (s.applied === 'same') {
+      if (s.mode && s.mode !== 'auto' && s.verdict && s.verdict !== s.active)
+        txt += ' \u00b7 ' + tr('', 'Saved; Auto uses it when the route is on Auto');
+      else txt += ' \u00b7 ' + tr('', 'Route unchanged');
+    }
+    note.textContent = txt;
+  }
+  if (note.textContent) box.appendChild(note);
+}
 function dialRender() {
   const d = _dial || {}, card = $('dialCard'); if (!card) return;
   card.hidden = !d.available; if (!d.available) return;
@@ -9827,6 +9886,25 @@ function dialRender() {
     };
     acts.appendChild(btn);
   });
+  const sp = document.createElement('button');
+  sp.type = 'button'; sp.id = 'dialSpeedBtn';
+  sp.className = 'hashem-btn hashem-btn-secondary';
+  sp.disabled = !!d.speed_running;
+  sp.textContent = d.speed_running ? tr('', 'Testing the speed…') : tr('', 'Test the speed now');
+  sp.onclick = async () => {
+    sp.disabled = true;
+    sp.textContent = tr('', 'Testing the speed…');
+    try {
+      _dial = await api('/api/dial/speed', {});
+      dialRender();
+      if (_dial.ok === false) toastWarn && toastWarn(tr('', 'Route speed'), _dial.error || tr('', 'Could not test both routes'));
+      else toastOk && toastOk(tr('', 'Route speed'), '');
+    } catch (e) {
+      reportErr('dial', e); sp.disabled = false;
+    }
+  };
+  acts.appendChild(sp);
+  dialSpeedRender(d);
 }
 makePoller(async () => { if ($('app').classList.contains('hidden') || $('tab-tunnel').hidden) return true; return await loadDial(); }, 15000);
 
@@ -10666,24 +10744,34 @@ async function smartApplyOrSetupCarrier(carrierId, carrierName) {
   const targetHost = ($('benchTargetHost') ? $('benchTargetHost').value.trim() : '');
   const isConn = peerData && peerData.is_connected;
 
-  // Case 1: Servers are already paired & active -> instant carrier switch with confirmation modal
+  // Case 1: Servers are already paired & active.
+  // FRP and Backhaul carriers change the tunnel engine on BOTH servers, so
+  // they open the swap dialog (prepare both, switch both, put both back on
+  // failure) instead of the old one-sided benchmark apply. Other carriers
+  // (direct, WSS, Bagher) still use /api/benchmark/apply.
   if (isConn) {
-    entConfirm({
-      title: 'Switch to Best Carrier',
-      msg: `Switch both Iran and Foreign servers to carrier "${esc(cleanName)}"?`,
-      okText: 'Confirm Switch',
-      cancelText: 'Cancel',
-      danger: false
-    }, async () => {
-      toast('Applying Carrier', `${cleanName}...`);
-      try {
-        const res = await api('/api/benchmark/apply', { carrier: carrierId });
-        toastOk('Carrier Applied', res.detail || `Active carrier switched to ${cleanName}.`);
-        await loadBenchmark();
-      } catch (err) {
-        toastErr('Apply failed', err.message || err);
-      }
-    });
+    if (carrierId.startsWith('frp:')) {
+      openSwap(0, carrierId);
+      return;
+    }
+    if (carrierId.startsWith('backhaul')) {
+      openSwap(0, '');
+      return;
+    }
+    const ok = await entConfirm(
+      'Switch to Best Carrier',
+      `Switch both Iran and Foreign servers to carrier "${cleanName}"?`,
+      'Confirm Switch'
+    );
+    if (!ok) return;
+    toast('Applying Carrier', `${cleanName}...`);
+    try {
+      const res = await api('/api/benchmark/apply', { carrier: carrierId });
+      toastOk('Carrier Applied', res.detail || `Active carrier switched to ${cleanName}.`);
+      await loadBenchmark();
+    } catch (err) {
+      toastErr('Apply failed', err.message || err);
+    }
     return;
   }
 

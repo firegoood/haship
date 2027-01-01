@@ -8,6 +8,15 @@
 // Technical names stay Latin: GRE, FRP, frps, frpc, Backhaul, WSS, KCP, QUIC, TCP,
 // UDP, MTU, MSS, BBR, IP, DNAT, SNI, TLS, HTTPS, Bagher's SSH, iPerf3, VLESS.
 window.FA_TEXT = {
+  "Test the speed now": "آزمایش سرعت همین حالا",
+  "Testing the speed…": "در حال آزمایش سرعت…",
+  "Route speed": "سرعت مسیر",
+  "Faster route": "مسیر سریع‌تر",
+  "Route moved to the faster address": "مسیر به آدرس سریع‌تر منتقل شد",
+  "Route unchanged": "مسیر تغییری نکرد",
+  "The new route did not connect; the old route was put back": "مسیر جدید وصل نشد؛ مسیر قبلی برگردانده شد",
+  "Saved; Auto uses it when the route is on Auto": "ذخیره شد؛ حالت خودکار هنگام انتخاب مسیر خودکار از آن استفاده می‌کند",
+  "Could not test both routes": "آزمایش هر دو مسیر ممکن نشد",
   "A private IPv6 between the two IPv4 addresses (protocol 41), GRE on top. When 47 is blocked but 41 gets through.": "یک IPv6 خصوصی بین دو آدرس IPv4 (پروتکل ۴۱) و GRE روی آن. وقتی ۴۷ بسته است ولی ۴۱ رد می‌شود.",
   "GRE over the real IPv6 addresses of both servers. When both have IPv6 and the IPv4 path is blocked or slow.": "GRE روی آدرس‌های IPv6 واقعی هر دو سرور. وقتی هر دو IPv6 دارند و مسیر IPv4 بسته یا کند است.",
   "4in6 addresses": "آدرس‌های 4in6",

@@ -534,24 +534,34 @@ async function smartApplyOrSetupCarrier(carrierId, carrierName) {
   const targetHost = ($('benchTargetHost') ? $('benchTargetHost').value.trim() : '');
   const isConn = peerData && peerData.is_connected;
 
-  // Case 1: Servers are already paired & active -> instant carrier switch with confirmation modal
+  // Case 1: Servers are already paired & active.
+  // FRP and Backhaul carriers change the tunnel engine on BOTH servers, so
+  // they open the swap dialog (prepare both, switch both, put both back on
+  // failure) instead of the old one-sided benchmark apply. Other carriers
+  // (direct, WSS, Bagher) still use /api/benchmark/apply.
   if (isConn) {
-    entConfirm({
-      title: 'Switch to Best Carrier',
-      msg: `Switch both Iran and Foreign servers to carrier "${esc(cleanName)}"?`,
-      okText: 'Confirm Switch',
-      cancelText: 'Cancel',
-      danger: false
-    }, async () => {
-      toast('Applying Carrier', `${cleanName}...`);
-      try {
-        const res = await api('/api/benchmark/apply', { carrier: carrierId });
-        toastOk('Carrier Applied', res.detail || `Active carrier switched to ${cleanName}.`);
-        await loadBenchmark();
-      } catch (err) {
-        toastErr('Apply failed', err.message || err);
-      }
-    });
+    if (carrierId.startsWith('frp:')) {
+      openSwap(0, carrierId);
+      return;
+    }
+    if (carrierId.startsWith('backhaul')) {
+      openSwap(0, '');
+      return;
+    }
+    const ok = await entConfirm(
+      'Switch to Best Carrier',
+      `Switch both Iran and Foreign servers to carrier "${cleanName}"?`,
+      'Confirm Switch'
+    );
+    if (!ok) return;
+    toast('Applying Carrier', `${cleanName}...`);
+    try {
+      const res = await api('/api/benchmark/apply', { carrier: carrierId });
+      toastOk('Carrier Applied', res.detail || `Active carrier switched to ${cleanName}.`);
+      await loadBenchmark();
+    } catch (err) {
+      toastErr('Apply failed', err.message || err);
+    }
     return;
   }
 

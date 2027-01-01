@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "panel_version": "v3.3.2",
-  "total_routes": 179,
+  "panel_version": "v3.4.1",
+  "total_routes": 182,
   "routes": [
     {
       "method": "GET",
@@ -652,6 +652,14 @@
       ]
     },
     {
+      "method": "POST",
+      "path": "/api/dial/speed",
+      "auth": "session + CSRF",
+      "handler": "handleDialSpeed",
+      "pro_feature": null,
+      "request_fields": []
+    },
+    {
       "method": "GET",
       "path": "/api/doctor",
       "auth": "session",
@@ -1267,6 +1275,16 @@
     },
     {
       "method": "POST",
+      "path": "/api/peer/prepare-engine",
+      "auth": "peer secret (or session)",
+      "handler": "handlePeerPrepareEngine",
+      "pro_feature": null,
+      "request_fields": [
+        "engine"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/peer/rescue-ack",
       "auth": "rescue peer",
       "handler": "handlePeerRescueAck",
@@ -1298,6 +1316,18 @@
       "handler": "handlePeerRevPathProbe",
       "pro_feature": null,
       "request_fields": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/peer/setup-foreign",
+      "auth": "peer secret (or session)",
+      "handler": "handlePeerSetupForeign",
+      "pro_feature": null,
+      "request_fields": [
+        "bundle",
+        "hint",
+        "msg"
+      ]
     },
     {
       "method": "POST",

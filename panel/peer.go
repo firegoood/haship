@@ -265,6 +265,8 @@ func mountPeerRoutes(mux *http.ServeMux, base string) {
 		{"POST", "/api/peer/apply-carrier", handlePeerApplyCarrier},
 		{"POST", "/api/peer/carrier-info", handlePeerCarrierInfo},
 		{"POST", "/api/peer/apply-engine", handlePeerApplyEngine},
+		{"POST", "/api/peer/prepare-engine", handlePeerPrepareEngine},
+		{"POST", "/api/peer/setup-foreign", handlePeerSetupForeign},
 		{"POST", "/api/peer/ping", handlePeerPing},
 		{"POST", "/api/peer/join-hub", handlePeerJoinHub}, // a hub this server serves asks it to serve another hub too (cluster_sync.go)
 		{"POST", "/api/peer/update", handlePeerUpdate},    // a hub this server serves asks it to update (update_remote.go)
@@ -292,13 +294,17 @@ func mountPeerRoutes(mux *http.ServeMux, base string) {
 			// Peer Link secret: it may still say where its panel answers,
 			// and ask for a swap of its own tunnel.
 			guard = requireTunnelSecretHidden
-		case "/api/peer/join-hub", "/api/peer/update":
+		case "/api/peer/join-hub", "/api/peer/update", "/api/peer/prepare-engine":
 			// Any Iran hub this server serves may ask: its first hub (the
 			// Peer Link secret) or one it joined later (that hub's token).
 			guard = requireServedHubSecretHidden
 		}
 		mux.HandleFunc(rt.method+" "+peerRoutePrefix+rt.path, guard(rt.h))
 	}
+	// Route speed test (foreign -> Iran): hidden under the prefix like the
+	// other fixed peer routes and not part of the public API manifest.
+	mux.HandleFunc("GET "+peerRoutePrefix+"/api/peer/speed", requireTunnelSecretHidden(handlePeerSpeed))
+	mux.HandleFunc("POST "+peerRoutePrefix+"/api/peer/speed", requireTunnelSecretHidden(handlePeerSpeed))
 	mux.HandleFunc("GET "+peerRoutePrefix+"/api/peer/rescue-offer", requireRescuePeerHidden(handlePeerRescueOffer))
 	mux.HandleFunc("POST "+peerRoutePrefix+"/api/peer/rescue-ack", requireRescuePeerHidden(handlePeerRescueAck))
 	// Anything else under the prefix (other paths, wrong methods) is a plain

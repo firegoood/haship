@@ -24,6 +24,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -843,51 +844,31 @@ func handleSetupPost(w http.ResponseWriter, r *http.Request) {
 
 	// Auto-configure peer synchronization link
 	if body.Role == "iran" && token != "" {
-		pcfg := loadPeerConfig()
+		oldPeer := loadPeerConfig()
+		pcfg := oldPeer
 		pcfg.Role = "master"
 		pcfg.PeerSecret = token
 		if body.PeerGre != "" {
 			pcfg.InternalIP = body.PeerGre
 		}
 		_ = savePeerConfig(pcfg)
-	} else if body.Role == "foreign" {
-		// perf.json is what perf apply (also run on every update) writes back
-		// into frpc.toml; without this the setup choice was removed again.
-		if body.Engine == "" || body.Engine == "frp" {
-			pc := loadPerfConfig()
-			pc.ProxyEncryption, pc.ProxyCompression = body.UseEncryption, body.UseCompression
-			if validProxyProtocol(body.ProxyProtocol) {
-				pc.ProxyProtocol = body.ProxyProtocol
+		// Setting up Iran again sends the new setup to the foreign server it
+		// was linked to; that server applies it itself. The push uses the old
+		// secret (the foreign side still knows that one) while the bundle
+		// carries the new token. A never-linked server still pastes the bundle.
+		if bundle != "" && oldPeer.PeerURL != "" && oldPeer.PeerSecret != "" {
+			if _, perr := pushSetupToLinkedForeign(oldPeer, bundle); perr != nil {
+				log.Printf("[setup] linked foreign server was not updated: %v", perr)
+				steps = append(steps, "Foreign server was not updated automatically: "+perr.Error())
+				out["foreign_setup_error"] = perr.Error()
 			} else {
-				pc.ProxyProtocol = "off"
+				steps = append(steps, "Linked foreign server updated automatically")
+				out["foreign_setup"] = "ok"
 			}
-			_ = savePerfConfig(pc)
+			out["steps"] = steps
 		}
-		pcfg := loadPeerConfig()
-		pcfg.Role = "worker"
-		if body.Token != "" {
-			pcfg.PeerSecret = body.Token
-		}
-		if body.PeerGre != "" {
-			pcfg.InternalIP = body.PeerGre
-		}
-		if body.RemotePub != "" {
-			// The master's panel port is unknown here (each panel picks its
-			// own); without a port sendToPeer tries the usual ones, and the
-			// handshake reply then records the real port.
-			pcfg.PeerURL = "http://" + urlHost(body.RemotePub)
-		}
-		_ = savePeerConfig(pcfg)
-
-		go func() {
-			for attempt := 1; attempt <= 6; attempt++ {
-				time.Sleep(time.Duration(attempt*2) * time.Second)
-				if err := peerHandshake("worker", body.LocalGre); err == nil {
-					log.Printf("[PeerSync] Auto-connected handshake with master on attempt %d", attempt)
-					break
-				}
-			}
-		}()
+	} else if body.Role == "foreign" {
+		finishForeignSetup(body)
 	}
 
 	// what the first tunnel is, for the central's plan (setup_plan.go)
@@ -900,6 +881,76 @@ func handleSetupPost(w http.ResponseWriter, r *http.Request) {
 		_ = setLinkName("main", body.Name)
 	}
 	writeJSON(w, out)
+}
+
+// finishForeignSetup saves what the foreign side knows after its setup ran and
+// starts the handshake loop with the master; the handshake also triggers the
+// route speed test once the tunnel is made.
+func finishForeignSetup(body setupRequest) {
+	// perf.json is what perf apply (also run on every update) writes back
+	// into frpc.toml; without this the setup choice was removed again.
+	if body.Engine == "" || body.Engine == "frp" {
+		pc := loadPerfConfig()
+		pc.ProxyEncryption, pc.ProxyCompression = body.UseEncryption, body.UseCompression
+		if validProxyProtocol(body.ProxyProtocol) {
+			pc.ProxyProtocol = body.ProxyProtocol
+		} else {
+			pc.ProxyProtocol = "off"
+		}
+		_ = savePerfConfig(pc)
+	}
+	pcfg := loadPeerConfig()
+	pcfg.Role = "worker"
+	if body.Token != "" {
+		pcfg.PeerSecret = body.Token
+	}
+	if body.PeerGre != "" {
+		pcfg.InternalIP = body.PeerGre
+	}
+	if body.RemotePub != "" {
+		// The master's panel port is unknown here (each panel picks its
+		// own); keep the port/scheme already learned from a previous link
+		// when there is one, otherwise sendToPeer tries the usual ports and
+		// the handshake reply records the real port.
+		scheme := "http"
+		port := ""
+		if old := strings.TrimSpace(pcfg.PeerURL); old != "" {
+			u := old
+			if !strings.Contains(u, "://") {
+				u = "http://" + u
+			}
+			if pu, err := url.Parse(u); err == nil && CleanHost(pu.Hostname()) == CleanHost(body.RemotePub) {
+				if pu.Scheme == "https" {
+					scheme = "https"
+				}
+				port = pu.Port()
+			}
+		}
+		host := urlHost(body.RemotePub)
+		if p, err := strconv.Atoi(port); err == nil && p > 0 && p <= 65535 {
+			pcfg.PeerURL = scheme + "://" + hostPort(host, p)
+		} else {
+			pcfg.PeerURL = scheme + "://" + host
+		}
+	}
+	_ = savePeerConfig(pcfg)
+
+	go func() {
+		for attempt := 1; attempt <= 6; attempt++ {
+			time.Sleep(time.Duration(attempt*2) * time.Second)
+			if err := peerHandshake("worker", body.LocalGre); err == nil {
+				log.Printf("[PeerSync] Auto-connected handshake with master on attempt %d", attempt)
+				// The tunnel is made: measure both routes once and let an
+				// Auto route move to the faster address right away.
+				if res, serr := runDialSpeedTest(true, true); serr != nil {
+					log.Printf("[route speed] %v", serr)
+				} else if res.Error != "" {
+					log.Printf("[route speed] %s", res.Error)
+				}
+				break
+			}
+		}
+	}()
 }
 
 // runInstaller shells out to hashem.sh setup-iran|setup-foreign with the same

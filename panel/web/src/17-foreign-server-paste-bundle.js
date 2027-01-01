@@ -364,12 +364,11 @@ if ($('wdSaveRestartSchedBtn')) {
 
 if ($('wdRestartTunnelNowBtn')) {
   $('wdRestartTunnelNowBtn').onclick = async () => {
-    const ok = await entConfirm({
-      title: 'Restart Tunnel Services?',
-      body: 'This restarts the GRE interfaces, and on a foreign server its engine too. Connections passing through them drop for a few seconds. The web panel stays online.',
-      yesText: 'Restart Tunnel',
-      noText: 'Cancel'
-    });
+    const ok = await entConfirm(
+      'Restart Tunnel Services?',
+      'This restarts the GRE interfaces, and on a foreign server its engine too. Connections passing through them drop for a few seconds. The web panel stays online.',
+      'Restart Tunnel'
+    );
     if (!ok) return;
     setBtnLoading($('wdRestartTunnelNowBtn'), true, 'Restarting…');
     try {

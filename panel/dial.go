@@ -17,7 +17,11 @@ import (
 // (`hashem dial`); this is a thin, validated wrapper.
 
 func runHashemDial(args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	return runHashemDialTimeout(40*time.Second, args...)
+}
+
+func runHashemDialTimeout(timeout time.Duration, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	var cmd *exec.Cmd
 	if script, err := greScriptPath(); err == nil {
@@ -53,7 +57,10 @@ func parseDialStatus(out string) map[string]any {
 
 func handleDialGet(w http.ResponseWriter, r *http.Request) {
 	out, _ := runHashemDial("status")
-	writeJSON(w, parseDialStatus(out))
+	st := parseDialStatus(out)
+	st["speed"] = loadDialSpeed()
+	st["speed_running"] = dialSpeedIsRunning()
+	writeJSON(w, st)
 }
 
 func validDialMode(m string) bool { return m == "auto" || m == "gre" || m == "public" }

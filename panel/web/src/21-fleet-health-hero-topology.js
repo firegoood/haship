@@ -89,6 +89,46 @@ async function loadDial() {
   try { _dial = await api('/api/dial'); dialRender(); return true; }
   catch (e) { reportErr('dial', e); return false; }
 }
+function dialSpeedSideLine(name, s) {
+  const row = document.createElement('div');
+  row.className = 'dial-speed-row';
+  if (s && s.ok) {
+    row.textContent = name + ': \u2193 ' + Number(s.down_mbps || 0).toFixed(1) + ' Mbps \u00b7 \u2191 ' +
+      Number(s.up_mbps || 0).toFixed(1) + ' Mbps \u00b7 ' + Math.round(Number(s.rtt_ms || 0)) + ' ms';
+  } else {
+    row.textContent = name + ': ' + ((s && s.error) || tr('', 'Not reachable'));
+  }
+  return row;
+}
+function dialSpeedRender(d) {
+  const box = $('dialSpeedBox'); if (!box) return;
+  const s = d && d.speed;
+  if (!s) { box.hidden = true; box.textContent = ''; return; }
+  box.hidden = false; box.textContent = '';
+  const head = document.createElement('div');
+  head.className = 'dial-speed-head';
+  head.textContent = tr('', 'Route speed') + (s.at ? ' \u00b7 ' + s.at : '');
+  box.appendChild(head);
+  box.appendChild(dialSpeedSideLine(tr('', 'GRE inner IP'), s.gre));
+  box.appendChild(dialSpeedSideLine(tr('', 'Public IP'), s.public));
+  const note = document.createElement('div');
+  note.className = 'dial-speed-note' + (s.error ? ' warn' : '');
+  if (s.error) {
+    note.textContent = s.error;
+  } else if (s.faster) {
+    const fastName = s.faster === 'public' ? tr('', 'Public IP') : tr('', 'GRE inner IP');
+    let txt = tr('', 'Faster route') + ': ' + fastName;
+    if (s.applied === 'moved') txt += ' \u00b7 ' + tr('', 'Route moved to the faster address');
+    else if (s.applied === 'reverted') txt += ' \u00b7 ' + tr('', 'The new route did not connect; the old route was put back');
+    else if (s.applied === 'same') {
+      if (s.mode && s.mode !== 'auto' && s.verdict && s.verdict !== s.active)
+        txt += ' \u00b7 ' + tr('', 'Saved; Auto uses it when the route is on Auto');
+      else txt += ' \u00b7 ' + tr('', 'Route unchanged');
+    }
+    note.textContent = txt;
+  }
+  if (note.textContent) box.appendChild(note);
+}
 function dialRender() {
   const d = _dial || {}, card = $('dialCard'); if (!card) return;
   card.hidden = !d.available; if (!d.available) return;
@@ -106,6 +146,25 @@ function dialRender() {
     };
     acts.appendChild(btn);
   });
+  const sp = document.createElement('button');
+  sp.type = 'button'; sp.id = 'dialSpeedBtn';
+  sp.className = 'hashem-btn hashem-btn-secondary';
+  sp.disabled = !!d.speed_running;
+  sp.textContent = d.speed_running ? tr('', 'Testing the speed…') : tr('', 'Test the speed now');
+  sp.onclick = async () => {
+    sp.disabled = true;
+    sp.textContent = tr('', 'Testing the speed…');
+    try {
+      _dial = await api('/api/dial/speed', {});
+      dialRender();
+      if (_dial.ok === false) toastWarn && toastWarn(tr('', 'Route speed'), _dial.error || tr('', 'Could not test both routes'));
+      else toastOk && toastOk(tr('', 'Route speed'), '');
+    } catch (e) {
+      reportErr('dial', e); sp.disabled = false;
+    }
+  };
+  acts.appendChild(sp);
+  dialSpeedRender(d);
 }
 makePoller(async () => { if ($('app').classList.contains('hidden') || $('tab-tunnel').hidden) return true; return await loadDial(); }, 15000);
 
