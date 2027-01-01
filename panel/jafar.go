@@ -496,9 +496,39 @@ func extractJafarTarGz(tarPath, destDir string) error {
 	return nil
 }
 
-// installJafarFromFile verifies SHA-256 of bundlePath, unpacks into jafarDir,
-// rotates the dedicated SSO key and fleet token, runs install.sh, syncs TLS,
-// and writes the .hashem-bundle version stamp.
+// swapJafarInstallDir atomically puts a fully extracted staging dir in place
+// of jafarDir (rolling back the rename if the second step fails).
+func swapJafarInstallDir(stageDir string) error {
+	if _, err := os.Lstat(jafarDir); err != nil {
+		if os.IsNotExist(err) {
+			return os.Rename(stageDir, jafarDir)
+		}
+		return err
+	}
+	parent := filepath.Dir(jafarDir)
+	backupDir, err := os.MkdirTemp(parent, ".jafar-old-")
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(backupDir); err != nil {
+		return err
+	}
+	if err := os.Rename(jafarDir, backupDir); err != nil {
+		return err
+	}
+	if err := os.Rename(stageDir, jafarDir); err != nil {
+		if restoreErr := os.Rename(backupDir, jafarDir); restoreErr != nil {
+			return fmt.Errorf("installing bundle files: %v (restoring previous dir failed: %v)", err, restoreErr)
+		}
+		return err
+	}
+	_ = os.RemoveAll(backupDir)
+	return nil
+}
+
+// installJafarFromFile verifies SHA-256 of bundlePath, unpacks into a staging
+// dir and swaps it into jafarDir, rotates the dedicated SSO key and fleet token,
+// runs install.sh, syncs TLS, and writes the .hashem-bundle version stamp.
 func installJafarFromFile(bundlePath, arch, sourceLabel string) (JafarConfig, error) {
 	if !jafarInstallMu.TryLock() {
 		return JafarConfig{}, fmt.Errorf("already_running")
@@ -516,13 +546,25 @@ func installJafarFromFile(bundlePath, arch, sourceLabel string) (JafarConfig, er
 	if err != nil {
 		return JafarConfig{}, err
 	}
-	if err := os.MkdirAll(jafarDir, 0755); err != nil {
+	parent := filepath.Dir(jafarDir)
+	if err := os.MkdirAll(parent, 0755); err != nil {
+		return JafarConfig{}, err
+	}
+	stageDir, err := os.MkdirTemp(parent, ".jafar-stage-")
+	if err != nil {
+		return JafarConfig{}, err
+	}
+	defer os.RemoveAll(stageDir)
+	if err := os.Chmod(stageDir, 0755); err != nil {
+		return JafarConfig{}, err
+	}
+	if err := extractJafarTarGz(bundlePath, stageDir); err != nil {
+		return JafarConfig{}, err
+	}
+	if err := swapJafarInstallDir(stageDir); err != nil {
 		return JafarConfig{}, err
 	}
 	if err := os.MkdirAll(jafarDataDir, 0700); err != nil {
-		return JafarConfig{}, err
-	}
-	if err := extractJafarTarGz(bundlePath, jafarDir); err != nil {
 		return JafarConfig{}, err
 	}
 	if _, err := rotateJafarSSOKey(); err != nil {

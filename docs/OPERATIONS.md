@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/firegoood/haship/main/install.sh -o
 less install.sh && bash install.sh
 ```
 
-`install.sh` accepts `hashem.sh` only from GitHub itself or the author's mirror of it (`pdnczone.com/dl/`), from two agreeing third-party mirrors, or when it matches a hash you pin. When GitHub is blocked, install with `bash <(curl -fsSL https://pdnczone.com/dl/hashem/install.sh)`.
+`install.sh` accepts `hashem.sh` only from GitHub itself (or a mirror you name with `HASHEM_INSTALL_URLS` / `HASHEM_INSTALL_FIRST_PARTY`), from two agreeing third-party mirrors, or when it matches a hash you pin. When GitHub is blocked, fetch this fork's `install.sh` through a reachable mirror and pass fork-hosted `hashem.sh` URLs via `HASHEM_INSTALL_URLS`; do not use upstream's `pdnczone.com/dl/hashem/install.sh`, which installs the upstream `pdnczone/hashem-panel` channel.
 
 **Download mirror.** `https://pdnczone.com/dl/<GitHub URL without https://>` passes each request on to GitHub and caches the answer, so a new release is there as soon as it is on GitHub. Every download (install, `hashem update`, the panel's updater, FRP, Backhaul, Xray, Spoof) tries GitHub first, then this mirror, then the public proxies; `checksums.txt` only ever comes from GitHub or this mirror. `HASHEM_DL_MIRROR` points the shell at another copy. Every release publishes a `checksums.txt`; pin the script like this:
 

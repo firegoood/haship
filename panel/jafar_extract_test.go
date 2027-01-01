@@ -4,8 +4,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -85,5 +89,52 @@ func TestExtractJafarTarGzLimits(t *testing.T) {
 	})
 	if err := extractJafarTarGz(totalBundle, t.TempDir()); err == nil {
 		t.Fatal("bundle over total extraction limit was accepted")
+	}
+}
+
+func TestInstallJafarFailedExtractionLeavesNoResidue(t *testing.T) {
+	setupHermeticJafarEnv(t)
+	oldFileLimit := jafarMaxExtractFile
+	jafarMaxExtractFile = 32
+	defer func() { jafarMaxExtractFile = oldFileLimit }()
+
+	if err := os.MkdirAll(jafarDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(jafarDir, "old-marker")
+	if err := os.WriteFile(marker, []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	bundle := jafarTestBundle(t, []struct {
+		name string
+		data []byte
+	}{
+		{"install.sh", []byte("#!/bin/sh\nexit 0\n")},
+		{"big.bin", bytes.Repeat([]byte("x"), 64)},
+	})
+	raw, err := os.ReadFile(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	jafarBundleChecksums["linux/"+runtime.GOARCH] = hex.EncodeToString(sum[:])
+
+	if _, err := installJafarFromFile(bundle, runtime.GOARCH, "test"); err == nil {
+		t.Fatal("oversized bundle was accepted")
+	}
+	if b, err := os.ReadFile(marker); err != nil || string(b) != "keep" {
+		t.Fatalf("existing jafarDir was modified: %q %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(jafarDir, "big.bin")); !os.IsNotExist(err) {
+		t.Fatalf("partial file was left in jafarDir: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(jafarDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".jafar-") {
+			t.Fatalf("staging/backup residue left behind: %s", e.Name())
+		}
 	}
 }

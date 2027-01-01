@@ -104,7 +104,7 @@ Lost the address? `hashem show-panel-url`. Need a new password? `hashem reset-pa
 ## Requirements
 
 - Linux with systemd, `amd64` or `arm64` (developed on Ubuntu), and root access on both servers. The installer brings in the needed packages.
-- Both servers need access to GitHub or `pdnczone.com` for installs and updates. A server without GitHub access (usually the Iran server) can install with `bash <(curl -fsSL https://pdnczone.com/dl/hashem/install.sh)`; updates and tunnel cores then come through that mirror too.
+- Both servers need access to GitHub (or a mirror of this fork) for installs and updates. If GitHub is blocked (usually the Iran server), download this fork's `install.sh` from a reachable mirror and set `HASHEM_INSTALL_URLS` to a fork-hosted `hashem.sh` URL, for example `HASHEM_INSTALL_URLS="https://mirror.example/firegoood/haship/main/hashem.sh" bash install.sh`; use `HASHEM_SHA256=<sha256>` to pin the exact script. Do not run upstream's `https://pdnczone.com/dl/hashem/install.sh`: it installs the upstream `pdnczone/hashem-panel` channel, while this fork's panel updates from `firegoood/haship`.
 - Between the two servers, keep open whatever your tunnel needs:
 
 | Tunnel or encapsulation | Open |

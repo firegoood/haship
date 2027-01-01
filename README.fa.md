@@ -108,7 +108,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/firegoood/haship/main/instal
 ## نیازمندی‌ها
 
 - لینوکس با systemd، معماری `amd64` یا `arm64` (توسعه روی Ubuntu)، و دسترسی root روی هر دو سرور. نصاب بسته‌های لازم را خودش نصب می‌کند.
-- دسترسی هر دو سرور به GitHub یا `pdnczone.com` برای نصب و آپدیت. سروری که به GitHub دسترسی ندارد (معمولاً سرور ایران) با `bash <(curl -fsSL https://pdnczone.com/dl/hashem/install.sh)` نصب می‌شود؛ آپدیت‌ها و هسته‌های تونل هم بعد از آن خودشان از همین آینه می‌آیند.
+- دسترسی هر دو سرور به GitHub (یا آینه‌ی همین فورک) برای نصب و آپدیت لازم است. اگر GitHub در دسترس نیست (معمولاً سرور ایران)، `install.sh` همین فورک را از آینه‌ی در دسترس بگیرید و با `HASHEM_INSTALL_URLS` نشانی `hashem.sh` فورک را بدهید (مثلاً `HASHEM_INSTALL_URLS="https://mirror.example/firegoood/haship/main/hashem.sh" bash install.sh`)؛ برای پین‌کردن نسخه‌ی دقیق از `HASHEM_SHA256=<sha256>` استفاده کنید. از دستور upstream یعنی `https://pdnczone.com/dl/hashem/install.sh` استفاده نکنید: آن نصب‌کننده‌ی کانال `pdnczone/hashem-panel` را می‌آورد، در حالی که پنل این فورک از `firegoood/haship` آپدیت می‌شود.
 - بین دو سرور، هر چیزی که تونلتان لازم دارد باز باشد:
 
 | تونل یا پوشش | باز باشد |
