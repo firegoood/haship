@@ -4,11 +4,11 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
-BACKHAUL_CONFIG_DIR="$T/etc"; INSTALL_DIR="$T/bin"
+BACKHAUL_CONFIG_DIR="$T/etc"; INSTALL_DIR="$T/bin"; LB_BINDS_FILE="$T/lb-binds"; LB_BIND_ADDR=""
 fail=0
 ext() { awk -v n="$1" '$0 ~ "^"n"\\(\\) \\{" {p=1} p {print} p && /^}/ {exit}' "$ROOT/hashem.sh"; }
 eval "$(grep -E '^backhaul_udp_wanted' "$ROOT/hashem.sh")"
-for f in hostonly pool_clamp perf_get_int backhaul_pool_size backhaul_is_v2 backhaul_write_server_conf_v1 backhaul_write_client_conf_v1 backhaul_write_server_conf_v2 backhaul_write_client_conf_v2 backhaul_write_server_conf backhaul_write_client_conf; do
+for f in hostonly pool_clamp perf_get_int backhaul_pool_size backhaul_is_v2 backhaul_write_server_conf_v1 backhaul_write_client_conf_v1 backhaul_write_server_conf_v2 backhaul_write_client_conf_v2 lb_bound_addr lb_prefix_ports backhaul_write_server_conf backhaul_write_client_conf; do
   b="$(ext $f)"; [[ -n "$b" ]] || { echo "FAIL: $f missing"; exit 1; }; eval "$b"
 done
 backhaul_ensure_tls() { mkdir -p "$BACKHAUL_CONFIG_DIR"; : > "$BACKHAUL_CONFIG_DIR/server.crt"; : > "$BACKHAUL_CONFIG_DIR/server.key"; }

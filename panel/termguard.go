@@ -105,8 +105,11 @@ func redeemTermTicket(t, session, ip string) bool {
 // POST /api/term/ticket {password, code?} -> {ticket}
 func handleTermTicket(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
-	if !ipAllowed(ip, cfg.TerminalAllowIPs) {
-		LogSecurityAudit("terminal_ip_denied", cfg.Username, ip, "ticket request")
+	mu.Lock()
+	allowIPs, user := cfg.TerminalAllowIPs, cfg.Username
+	mu.Unlock()
+	if !ipAllowed(ip, allowIPs) {
+		LogSecurityAudit("terminal_ip_denied", user, ip, "ticket request")
 		writeAPIError(w, r, "E-TERM-12", "")
 		return
 	}
@@ -122,10 +125,13 @@ func handleTermTicket(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, r, "E-TERM-11", "")
 		return
 	}
-	okPass, _ := verifyPassword(cfg.PassHash, body.Password)
-	if !okPass || (cfg.TOTPEnabled && !checkSecondFactor(body.Code)) {
+	mu.Lock()
+	passHash, totpEnabled := cfg.PassHash, cfg.TOTPEnabled
+	mu.Unlock()
+	okPass, _ := verifyPassword(passHash, body.Password)
+	if !okPass || (totpEnabled && !checkSecondFactor(body.Code)) {
 		recordLoginFailure(ip)
-		LogSecurityAudit("terminal_reauth_failed", cfg.Username, ip, "bad password or code")
+		LogSecurityAudit("terminal_reauth_failed", user, ip, "bad password or code")
 		writeAPIError(w, r, "E-TERM-13", "")
 		return
 	}
@@ -139,7 +145,9 @@ func handleTermTicket(w http.ResponseWriter, r *http.Request) {
 
 // GET/POST /api/term/allowlist {ips:[...]}
 func handleTermAllowGet(w http.ResponseWriter, r *http.Request) {
-	list := cfg.TerminalAllowIPs
+	mu.Lock()
+	list := append([]string(nil), cfg.TerminalAllowIPs...)
+	mu.Unlock()
 	if list == nil {
 		list = []string{}
 	}
@@ -159,9 +167,10 @@ func handleTermAllowPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mu.Lock()
+	user := cfg.Username
 	cfg.TerminalAllowIPs = body.IPs
 	saveCfg()
 	mu.Unlock()
-	LogSecurityAudit("terminal_allowlist_changed", cfg.Username, clientIP(r), "entries="+strings.Join(body.IPs, ","))
+	LogSecurityAudit("terminal_allowlist_changed", user, clientIP(r), "entries="+strings.Join(body.IPs, ","))
 	writeJSON(w, map[string]any{"status": "ok", "ips": body.IPs})
 }

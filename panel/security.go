@@ -49,17 +49,31 @@ func ValidateCSRFToken(sessionToken, candidate string) bool {
 	return ConstantTimeCompare(expected, strings.TrimSpace(candidate))
 }
 
+// csrfProtectedGET lists GET file downloads that force a download or expose
+// data: they require the CSRF token too, even though GET is normally safe.
+func csrfProtectedGET(path string) bool {
+	for _, suffix := range []string{
+		"/api/watchdog/backup-download",
+		"/api/customers/export.csv",
+		"/api/nodes/backup",
+	} {
+		if strings.HasSuffix(path, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // requireCSRF is middleware that enforces valid X-CSRF-Token headers
 // on state-changing requests (POST, PUT, PATCH, DELETE).
 func requireCSRF(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		// Safe HTTP methods do not mutate state. The backup download is a
-		// file download forced by the response headers, so it also requires
-		// the CSRF token even on GET (same-origin fetch can send the header;
-		// a cross-site link cannot).
+		// Safe HTTP methods do not mutate state, except the file downloads
+		// listed above (same-origin fetch can send the header; a cross-site
+		// link cannot).
 		safe := r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions
-		if safe && !strings.HasSuffix(path, "/api/watchdog/backup-download") {
+		if safe && !csrfProtectedGET(path) {
 			next(w, r)
 			return
 		}

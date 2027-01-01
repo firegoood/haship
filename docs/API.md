@@ -70,7 +70,7 @@ Request and response bodies are defined by the handlers named below in `panel/`.
 | `GET` | `/api/cluster/status` | session | `handleClusterStatus` |
 | `GET` | `/api/customers` | session | `handleCustomersGet` |
 | `POST` | `/api/customers` | session + CSRF | `handleCustomersPost` |
-| `GET` | `/api/customers/export.csv` | session | `handleCustomersExport` |
+| `GET` | `/api/customers/export.csv` | session + CSRF | `handleCustomersExport` |
 | `GET` | `/api/customers/history` | session | `handleCustomersHistory` |
 | `GET` | `/api/customers/kit` | session | `handleCustomersKit` |
 | `POST` | `/api/danger/reset-tunnels` | session + CSRF | `handleDangerResetTunnels` |
@@ -104,7 +104,7 @@ Request and response bodies are defined by the handlers named below in `panel/`.
 | `POST` | `/api/metrics-token` | session + CSRF | `handleMetricsTokenPost` |
 | `GET` | `/api/nodes` | session | `handleNodesGet` |
 | `POST` | `/api/nodes` | session + CSRF | `handleNodesPost` |
-| `GET` | `/api/nodes/backup` | session | `handleNodeBackupGet` |
+| `GET` | `/api/nodes/backup` | session + CSRF | `handleNodeBackupGet` |
 | `POST` | `/api/password` | session + CSRF | `handlePassword` |
 | `GET` | `/api/pathtest` | session | `handlePathTestGet` |
 | `POST` | `/api/pathtest` | session + CSRF | `handlePathTestPost` |

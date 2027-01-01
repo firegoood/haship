@@ -245,6 +245,27 @@ func TestCSRFMiddleware(t *testing.T) {
 	if !handlerCalled || rec.Code != http.StatusOK {
 		t.Fatalf("GET backup-download with valid CSRF should succeed, got called=%v code=%d", handlerCalled, rec.Code)
 	}
+
+	// 9. Other sensitive GET file downloads follow the same rule.
+	for _, p := range []string{"/api/customers/export.csv", "/api/nodes/backup?node=1&f=x"} {
+		handlerCalled = false
+		reqNo := httptest.NewRequest("GET", p, nil)
+		reqNo.AddCookie(&http.Cookie{Name: "gre_session", Value: sessionTok})
+		rec = httptest.NewRecorder()
+		wrapped(rec, reqNo)
+		if handlerCalled || rec.Code != http.StatusForbidden {
+			t.Fatalf("GET %s without CSRF token should return 403, got called=%v code=%d", p, handlerCalled, rec.Code)
+		}
+		handlerCalled = false
+		reqOK := httptest.NewRequest("GET", p, nil)
+		reqOK.AddCookie(&http.Cookie{Name: "gre_session", Value: sessionTok})
+		reqOK.Header.Set("X-CSRF-Token", validCSRF)
+		rec = httptest.NewRecorder()
+		wrapped(rec, reqOK)
+		if !handlerCalled || rec.Code != http.StatusOK {
+			t.Fatalf("GET %s with valid CSRF should succeed, got called=%v code=%d", p, handlerCalled, rec.Code)
+		}
+	}
 }
 
 func TestHandlePasswordSecurity(t *testing.T) {

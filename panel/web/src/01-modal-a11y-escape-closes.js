@@ -93,10 +93,8 @@ async function download(path, method) {
     if (NV) await NV_READY;
     const httpMethod = method || 'GET';
     const headers = {};
-    if (httpMethod !== 'GET') {
-      const csrf = getCSRFToken();
-      if (csrf) headers['X-CSRF-Token'] = csrf;
-    }
+    const csrf = getCSRFToken();
+    if (csrf) headers['X-CSRF-Token'] = csrf;
     const r = await fetch(at(path), {
       method: httpMethod,
       headers: Object.keys(headers).length ? headers : undefined,

@@ -247,10 +247,8 @@ async function download(path, method) {
     if (NV) await NV_READY;
     const httpMethod = method || 'GET';
     const headers = {};
-    if (httpMethod !== 'GET') {
-      const csrf = getCSRFToken();
-      if (csrf) headers['X-CSRF-Token'] = csrf;
-    }
+    const csrf = getCSRFToken();
+    if (csrf) headers['X-CSRF-Token'] = csrf;
     const r = await fetch(at(path), {
       method: httpMethod,
       headers: Object.keys(headers).length ? headers : undefined,
@@ -15756,14 +15754,18 @@ async function uploadJafarBundle(input) {
   const lbl = $('jafarOfflineLabel');
   if (lbl) lbl.textContent = 'Uploading & verifying ' + file.name + '…';
   try {
+    if (NV && !NV_TOKEN) await NV_READY;
     const fd = new FormData();
     fd.append('bundle', file);
-    const csrf = document.cookie.match(/(?:^|;\s*)(?:hashem_)?csrf=([^;]+)/);
-    const res = await fetch('/api/jafar/upload', {
+    const headers = {};
+    const csrf = getCSRFToken();
+    if (csrf) headers['X-CSRF-Token'] = csrf;
+    const res = await fetch(at('/api/jafar/upload'), {
       method: 'POST',
-      headers: csrf ? { 'X-CSRF-Token': decodeURIComponent(csrf[1]) } : {},
+      headers: Object.keys(headers).length ? headers : undefined,
       body: fd,
     });
+    if (res.status === 401) { if (!NV) showLogin(); throw new Error('session expired'); }
     const r = await res.json();
     if (!res.ok) throw new Error(r.message || r.error || 'upload failed');
     toastMsg('ok', r.message || 'Jafar installed from offline bundle');

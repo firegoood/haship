@@ -745,7 +745,7 @@ func main() {
 	mux.HandleFunc("GET "+base+"/api/customers", requireAuth(handleCustomersGet))
 	mux.HandleFunc("POST "+base+"/api/customers", requireAuth(requireCSRF(handleCustomersPost)))
 	mux.HandleFunc("GET "+base+"/api/customers/kit", requireAuth(handleCustomersKit))
-	mux.HandleFunc("GET "+base+"/api/customers/export.csv", requireAuth(handleCustomersExport))
+	mux.HandleFunc("GET "+base+"/api/customers/export.csv", requireAuth(requireCSRF(handleCustomersExport)))
 	mux.HandleFunc("GET "+base+"/api/customers/history", requireAuth(handleCustomersHistory))
 	// a sold tunnel's status page: no login, the token in the path is the secret
 	mux.HandleFunc("GET /_hs/{token}", handleCustomerStatus)
@@ -827,7 +827,7 @@ func main() {
 	// Nodes: the central's list and join codes; the channel nodes dial
 	mux.HandleFunc("GET "+base+"/api/nodes", requireAuth(handleNodesGet))
 	mux.HandleFunc("POST "+base+"/api/nodes", requireAuth(requireCSRF(handleNodesPost)))
-	mux.HandleFunc("GET "+base+"/api/nodes/backup", requireAuth(handleNodeBackupGet))
+	mux.HandleFunc("GET "+base+"/api/nodes/backup", requireAuth(requireCSRF(handleNodeBackupGet)))
 	mux.HandleFunc("GET "+nodeLinkPath, handleNodeLink)
 	// a node shown in its sandboxed frame: the token is its only credential
 	for _, m := range []string{"GET", "POST", "PATCH", "DELETE", "OPTIONS"} {

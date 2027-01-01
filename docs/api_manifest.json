@@ -576,7 +576,7 @@
     {
       "method": "GET",
       "path": "/api/customers/export.csv",
-      "auth": "session",
+      "auth": "session + CSRF",
       "handler": "handleCustomersExport",
       "pro_feature": null,
       "request_fields": []
@@ -1012,7 +1012,7 @@
     {
       "method": "GET",
       "path": "/api/nodes/backup",
-      "auth": "session",
+      "auth": "session + CSRF",
       "handler": "handleNodeBackupGet",
       "pro_feature": null,
       "request_fields": [

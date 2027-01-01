@@ -191,8 +191,11 @@ func handleTermWS(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, r, "E-TERM-11", "terminal disabled — enable it from Settings first")
 		return
 	}
-	if !ipAllowed(ClientIP(r), cfg.TerminalAllowIPs) {
-		LogSecurityAudit("terminal_ip_denied", cfg.Username, ClientIP(r), "ws connect")
+	mu.Lock()
+	allowIPs, termUser := cfg.TerminalAllowIPs, cfg.Username
+	mu.Unlock()
+	if !ipAllowed(ClientIP(r), allowIPs) {
+		LogSecurityAudit("terminal_ip_denied", termUser, ClientIP(r), "ws connect")
 		writeAPIError(w, r, "E-TERM-12", "")
 		return
 	}
@@ -201,7 +204,7 @@ func handleTermWS(w http.ResponseWriter, r *http.Request) {
 		sess = c.Value
 	}
 	if !redeemTermTicket(r.URL.Query().Get("ticket"), sess, ClientIP(r)) {
-		LogSecurityAudit("terminal_ticket_rejected", cfg.Username, ClientIP(r), "missing/expired/mismatched ticket")
+		LogSecurityAudit("terminal_ticket_rejected", termUser, ClientIP(r), "missing/expired/mismatched ticket")
 		writeAPIError(w, r, "E-TERM-16", "")
 		return
 	}
@@ -256,16 +259,13 @@ func handleTermWS(w http.ResponseWriter, r *http.Request) {
 	termCur = s
 	termMu.Unlock()
 
-	mu.Lock()
-	curUser := cfg.Username
-	mu.Unlock()
 	clientIP := ClientIP(r)
-	LogSecurityAudit("terminal_connect", curUser, clientIP, "session="+s.id)
+	LogSecurityAudit("terminal_connect", termUser, clientIP, "session="+s.id)
 
 	_ = s.writeJSON(termMsg{V: termProtoV, T: "hello", D: s.id})
 
 	// Send warning banner directly to the browser display, never to PTY stdin.
-	warnBanner := fmt.Sprintf("\r\n\x1b[1;33m*** NOTICE: Terminal session opened for user '%s' from %s. Session ID: %s. All commands are audited. ***\x1b[0m\r\n\r\n", curUser, clientIP, s.id)
+	warnBanner := fmt.Sprintf("\r\n\x1b[1;33m*** NOTICE: Terminal session opened for user '%s' from %s. Session ID: %s. All commands are audited. ***\x1b[0m\r\n\r\n", termUser, clientIP, s.id)
 	_ = s.writeJSON(termMsg{V: termProtoV, T: "out", D: base64.StdEncoding.EncodeToString([]byte(warnBanner))})
 
 	// pty -> ws pump.
@@ -337,7 +337,7 @@ func handleTermWS(w http.ResponseWriter, r *http.Request) {
 	// ws -> pty pump (this goroutine owns conn reads).
 	var lineBuf strings.Builder
 	defer func() {
-		LogSecurityAudit("terminal_disconnect", curUser, clientIP, "session="+s.id)
+		LogSecurityAudit("terminal_disconnect", termUser, clientIP, "session="+s.id)
 		termClose(s)
 	}()
 	conn.SetReadLimit(64 * 1024)
@@ -387,7 +387,7 @@ func handleTermWS(w http.ResponseWriter, r *http.Request) {
 						red := redactTermLine(lineBuf.String())
 						if strings.TrimSpace(red) != "" {
 							recordError("E-TERM-00", "WS "+r.URL.Path, "session "+s.id+": "+red)
-							LogSecurityAudit("terminal_command", curUser, clientIP, "session="+s.id+" cmd="+red)
+							LogSecurityAudit("terminal_command", termUser, clientIP, "session="+s.id+" cmd="+red)
 						}
 						lineBuf.Reset()
 					}

@@ -10,10 +10,11 @@ CONFIG_DIR="$T/etc"; BACKHAUL_CONFIG_DIR="$T/bh"; mkdir -p "$CONFIG_DIR" "$BACKH
 fail=0
 ext() { awk -v n="$1" '$0 ~ "^"n"\\(\\) \\{" {p=1} p {print} p && /^}/ {exit}' "$ROOT/hashem.sh"; }
 for f in hostport hostonly dial_env_file dial_env_write dial_env_get dial_conf_file dial_service dial_current_addr dial_current_port \
-         dial_pick dial_apply_addr dial_reselect dial_env_ensure dial_gre_usable dial_hold_file dial_hold_active; do
+         dial_pick dial_apply_addr dial_reselect dial_env_ensure dial_gre_usable dial_hold_file dial_hold_active \
+         dial_speed_file dial_back_file; do
   body="$(ext $f)"; [[ -n "$body" ]] || { echo "FAIL: $f missing"; exit 1; }; eval "$body"
 done
-eval "$(grep -E '^DIAL_(BACK_TICKS|BACK_WAIT|HOLD_SECS)=' "$ROOT/hashem.sh")"
+eval "$(grep -E '^DIAL_(BACK_TICKS|BACK_WAIT|HOLD_SECS|RECHECK_SECS|FLAP_SECS|HOLD_MAX)=' "$ROOT/hashem.sh")"
 # ping + /dev/tcp both fail => GRE dead
 printf '#!/bin/sh\nexit 1\n' > "$T/bin/ping"; chmod +x "$T/bin/ping"
 
@@ -51,15 +52,20 @@ printf '#!/bin/sh\nexit 0\n' > "$T/bin/ping"
 [[ "$(dial_pick auto 10.14.0.1 203.0.113.217 8443)" == 10.14.0.1 ]] || { echo "FAIL live GRE must stay on GRE"; fail=1; }
 
 # ---- watchdog: back to GRE once it answers again ----
-for f in dial_connected dial_transport_udp dial_gre_back_ok dial_streak_file dial_watch_tick; do
+for f in dial_connected dial_transport_udp dial_gre_back_ok dial_gre_lost dial_public_faster dial_flap_hold dial_streak_file dial_watch_tick; do
   body="$(ext $f)"; [[ -n "$body" ]] || { echo "FAIL: $f missing"; exit 1; }; eval "$body"
 done
-eval "$(grep -E '^DIAL_(BACK_TICKS|BACK_WAIT|HOLD_SECS)=' "$ROOT/hashem.sh")"
+eval "$(grep -E '^DIAL_(BACK_TICKS|BACK_WAIT|HOLD_SECS|RECHECK_SECS|FLAP_SECS|HOLD_MAX)=' "$ROOT/hashem.sh")"
 DIAL_BACK_WAIT=1
 # stubs: GRE TCP answers when $T/tcp_ok exists; the client is connected to the address in $T/conn
 printf '#!/bin/sh\n[ -f "%s/tcp_ok" ]\n' "$T" > "$T/bin/timeout"; chmod +x "$T/bin/timeout"
 printf '#!/bin/sh\ncase "$*" in *-Htn*) [ -f "%s/conn" ] && printf "0 0 192.0.2.9:40000 %%s\n" "$(cat %s/conn)";; esac; exit 0\n' "$T" "$T" > "$T/bin/ss"; chmod +x "$T/bin/ss"
-systemctl() { echo "$*" >> "$T/systemctl.log"; }
+systemctl() {
+  case "$1" in
+    is-enabled) return 0 ;;
+    *) echo "$*" >> "$T/systemctl.log" ;;
+  esac
+}
 log_msg() { echo "$3" >> "$T/msg.log"; }
 sleep() { :; }
 want() { [[ "$2" == "$3" ]] || { echo "FAIL $1: want [$2] got [$3]"; fail=1; }; }
