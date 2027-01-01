@@ -160,7 +160,9 @@ function dialRender() {
       if (_dial.ok === false) toastWarn && toastWarn(tr('', 'Route speed'), _dial.error || tr('', 'Could not test both routes'));
       else toastOk && toastOk(tr('', 'Route speed'), '');
     } catch (e) {
-      reportErr('dial', e); sp.disabled = false;
+      reportErr('dial', e);
+      sp.disabled = false;
+      sp.textContent = tr('', 'Test the speed now');
     }
   };
   acts.appendChild(sp);

@@ -860,6 +860,7 @@ func handleSetupPost(w http.ResponseWriter, r *http.Request) {
 		// old one that is no longer linked.
 		sameForeign := true
 		if oldPeer.PeerURL != "" {
+			sameForeign = false
 			u := oldPeer.PeerURL
 			if !strings.Contains(u, "://") {
 				u = "http://" + u

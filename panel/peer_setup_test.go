@@ -8,6 +8,21 @@ import (
 	"testing"
 )
 
+func TestLocalDialMode(t *testing.T) {
+	old := frpDir
+	frpDir = t.TempDir()
+	t.Cleanup(func() { frpDir = old })
+	if got := localDialMode(); got != "auto" {
+		t.Fatalf("without dial.env got %q, want auto", got)
+	}
+	if err := os.WriteFile(filepath.Join(frpDir, "dial.env"), []byte("DIAL_MODE=public\nDIAL_KIND=frp\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := localDialMode(); got != "public" {
+		t.Fatalf("with public dial.env got %q, want public", got)
+	}
+}
+
 func TestNormalizeTunnelEngineName(t *testing.T) {
 	cases := map[string]string{
 		"":             "frp",

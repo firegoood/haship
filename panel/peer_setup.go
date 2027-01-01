@@ -192,7 +192,7 @@ func pushSetupToLinkedForeign(old PeerConfig, bundle string) (string, error) {
 			lastErr = err
 			continue
 		}
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 && json.Valid(data) {
 			return strings.TrimSpace(string(data)), nil

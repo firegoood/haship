@@ -44,6 +44,9 @@ const (
 //   op=download stream `bytes` bytes (capped) to the foreign panel
 //   op=upload   read and discard the request body (capped)
 func handlePeerSpeed(w http.ResponseWriter, r *http.Request) {
+	// A speed test on a slow route can outlast the server's normal read/write
+	// deadlines; the client bounds it with its own 25 s context.
+	exemptDeadlines(w, true)
 	switch r.URL.Query().Get("op") {
 	case "download":
 		n, _ := strconv.Atoi(r.URL.Query().Get("bytes"))
@@ -368,9 +371,9 @@ func dialSpeedBaseFor(targets []dialSpeedBase, side string, c PeerConfig) (strin
 		return "", errors.New("address unknown")
 	}
 	if lastErr != nil {
-		return "", fmt.Errorf("panel not reachable at %s (%v)", addr, lastErr)
+		return "", fmt.Errorf("route speed test failed at %s: %v", addr, lastErr)
 	}
-	return "", fmt.Errorf("panel not reachable at %s", addr)
+	return "", fmt.Errorf("route speed test failed at %s", addr)
 }
 
 func dialDownloadMbps(cl *http.Client, base, secret string, n int) (float64, error) {
@@ -504,8 +507,16 @@ func runDialSpeedTest(fresh, automatic bool) (*dialSpeedResult, error) {
 	if !fileExists(peerConfigFile()) {
 		// A server set up from the CLI has no peer_link.json; its tunnel token
 		// is in the client config and is the secret the Iran peer API accepts.
+		// Initialize the peer link with it so a TLS pin saved during the test
+		// does not create a config with a random secret.
+		c.PeerSecret = ""
 		if _, uplinks := setupPlanTokens(); uplinks[1] != "" {
 			c.PeerSecret = uplinks[1]
+			c.Role = "worker"
+			_ = updatePeerConfig(func(p *PeerConfig) {
+				p.Role = "worker"
+				p.PeerSecret = c.PeerSecret
+			})
 		}
 	}
 	if c.PeerSecret == "" {

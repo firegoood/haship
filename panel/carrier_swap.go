@@ -1305,19 +1305,34 @@ func startSwap(t swapTunnel, to carrierChoice, manual bool) (*swapJob, error) {
 	return startSwapWith(t, to, manual, []string{"foreign", "local", "verify"}, func(j *swapJob) { runSwap(j, t, to, manual) })
 }
 
-// startSwapWith starts a swap job of tunnel t with the given steps and runs
-// run in the background (the IPv6 GRE Forward swap has steps of its own).
-func startSwapWith(t swapTunnel, to carrierChoice, manual bool, steps []string, run func(j *swapJob)) (*swapJob, error) {
-	swapJobsMu.Lock()
-	if j := swapJobs[t.ID]; j != nil && j.State == "running" {
-		swapJobsMu.Unlock()
-		return nil, fmt.Errorf("a carrier swap of this tunnel is already running")
+func swapBusyErrLocked(id int) error {
+	if j := swapJobs[id]; j != nil && j.State == "running" {
+		return fmt.Errorf("a carrier swap of this tunnel is already running")
 	}
 	for _, j := range swapJobs {
 		if j.State == "running" {
-			swapJobsMu.Unlock()
-			return nil, fmt.Errorf("another tunnel's carrier swap is still running; wait for it to finish")
+			return fmt.Errorf("another tunnel's carrier swap is still running; wait for it to finish")
 		}
+	}
+	return nil
+}
+
+func swapBusyErr(id int) error {
+	swapJobsMu.Lock()
+	defer swapJobsMu.Unlock()
+	return swapBusyErrLocked(id)
+}
+
+// startSwapWith starts a swap job of tunnel t with the given steps and runs
+// run in the background (the IPv6 GRE Forward swap has steps of its own).
+func startSwapWith(t swapTunnel, to carrierChoice, manual bool, steps []string, run func(j *swapJob)) (*swapJob, error) {
+	if err := swapBusyErr(t.ID); err != nil {
+		return nil, err
+	}
+	swapJobsMu.Lock()
+	if err := swapBusyErrLocked(t.ID); err != nil {
+		swapJobsMu.Unlock()
+		return nil, err
 	}
 	now := time.Now()
 	j := &swapJob{ID: t.ID, Name: t.Name, From: t.Current.ID(), To: to.ID(), Manual: manual, State: "running",
@@ -1583,6 +1598,10 @@ func startSwapOn(w http.ResponseWriter, r *http.Request, t swapTunnel, to carrie
 	if to.Engine != "frp" && t.Current.Engine == "frp" && !hasPro(proBackhaul) && proRequired(w, r, proBackhaul, "Backhaul") {
 		return
 	}
+	if err := swapBusyErr(t.ID); err != nil {
+		writeAPIError(w, r, "E-ACTION-01", err.Error())
+		return
+	}
 	// Install what is missing for the new engine on both servers while the
 	// tunnel is still up, before anything switches.
 	if err := prepareSwapEngines(t, to, manual); err != nil {
@@ -1698,8 +1717,13 @@ func prepareSwapEngines(t swapTunnel, to carrierChoice, manual bool) error {
 	}
 	if _, err := swapCall(t, "POST", "/api/peer/prepare-engine", map[string]string{"engine": to.Engine}, 5*time.Minute); err != nil {
 		if strings.Contains(err.Error(), "HTTP 404") {
-			log.Printf("carrier swap: older foreign panel has no prepare-engine route; it will check the engine itself")
-			return nil
+			// Distinguish an older panel (other peer routes still answer with
+			// the same secret) from a rejected secret, which is also a bare 404.
+			if _, perr := swapCall(t, "POST", "/api/peer/ping", nil, 15*time.Second); perr == nil {
+				log.Printf("carrier swap: older foreign panel has no prepare-engine route; it will check the engine itself")
+				return nil
+			}
+			return fmt.Errorf("the foreign server rejected the prepare request (wrong Peer Link secret or an old panel): %v; nothing was changed", err)
 		}
 		return fmt.Errorf("the foreign server could not prepare %s: %v; nothing was changed", to.Engine, err)
 	}
@@ -1758,7 +1782,7 @@ func relaySwapToIran(w http.ResponseWriter, r *http.Request, to carrierChoice) {
 			return
 		}
 	}
-	status, data, err := peerCallJSON("POST", "/api/peer/swap-request", map[string]string{"carrier": to.ID()}, 6*time.Minute)
+	status, data, err := peerCallJSON("POST", "/api/peer/swap-request", map[string]string{"carrier": to.ID()}, 8*time.Minute)
 	switch {
 	case err != nil:
 		writeAPIError(w, r, "E-ACTION-01", "the Iran server's panel cannot be reached from here ("+err.Error()+"): swap the carrier from the Iran server")
