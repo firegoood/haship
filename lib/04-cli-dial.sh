@@ -474,7 +474,11 @@ install_spoof_binary() {
     fi
     local SPOOF_VER="$DEFAULT_SPOOF_VERSION"
     local WANT_SHA
-    eval "WANT_SHA=\${SPOOF_SHA256_${FRP_ARCH}}"
+    case "$FRP_ARCH" in
+        amd64) WANT_SHA="$SPOOF_SHA256_amd64" ;;
+        arm64) WANT_SHA="$SPOOF_SHA256_arm64" ;;
+        *) WANT_SHA="" ;;
+    esac
     local WAS_RUNNING=0
     if [[ -x "${INSTALL_DIR}/spoof" ]]; then
         if [[ -z "$WANT_SHA" || "$(sha256sum "${INSTALL_DIR}/spoof" 2>/dev/null | awk '{print $1}')" == "$WANT_SHA" ]]; then

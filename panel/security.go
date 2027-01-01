@@ -53,15 +53,20 @@ func ValidateCSRFToken(sessionToken, candidate string) bool {
 // on state-changing requests (POST, PUT, PATCH, DELETE).
 func requireCSRF(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Safe HTTP methods do not mutate state
-		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+		path := r.URL.Path
+		// Safe HTTP methods do not mutate state. The backup download is a
+		// file download forced by the response headers, so it also requires
+		// the CSRF token even on GET (same-origin fetch can send the header;
+		// a cross-site link cannot).
+		safe := r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions
+		if safe && !strings.HasSuffix(path, "/api/watchdog/backup-download") {
 			next(w, r)
 			return
 		}
 
-		path := r.URL.Path
-		// Exempt login and logout
-		if strings.HasSuffix(path, "/api/login") || strings.HasSuffix(path, "/api/logout") {
+		// Only login is exempt (there is no session yet); logout is a state
+		// change and must carry the session's CSRF token.
+		if strings.HasSuffix(path, "/api/login") {
 			next(w, r)
 			return
 		}
@@ -84,7 +89,10 @@ func requireCSRF(next http.HandlerFunc) http.HandlerFunc {
 		}
 
 		if !ValidateCSRFToken(c.Value, clientCSRF) {
-			LogSecurityAudit("csrf_rejected", cfg.Username, ClientIP(r), "path="+path)
+			mu.Lock()
+			user := cfg.Username
+			mu.Unlock()
+			LogSecurityAudit("csrf_rejected", user, ClientIP(r), "path="+path)
 			writeAPIError(w, r, "E-AUTH-08", "invalid or missing CSRF token")
 			return
 		}

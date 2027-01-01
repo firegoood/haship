@@ -362,6 +362,7 @@ lines in the Logs tab. `HTTP 0` means the code is a log annotation, not an HTTP 
 | `E-ACCESS-01` | 400 | bad access-settings request | Send current_password plus at least one of port, username, base_path. |
 | `E-ACCESS-02` | 401 | current password is incorrect | Verify your current password before changing access settings. |
 | `E-ACCESS-03` | 409 | port conflict detected | The requested port is reserved or used by a tunnel/proxy. Pick a free port. |
+| `E-ACCESS-04` | 500 | panel restart failed | Access settings were saved, but gre-panel could not be restarted automatically. Restart it manually (systemctl restart gre-panel) and reopen the new address. |
 
 ## E-NX-xx — NX
 
@@ -379,4 +380,4 @@ lines in the Logs tab. `HTTP 0` means the code is a log annotation, not an HTTP 
 | `E-TG-04` | 400 | bad telegram bot request | Check the request parameters. |
 | `E-TG-05` | — | one Telegram bot | Informational: the bot and the watchdog's alerts are one bot now; the other token is no longer used. |
 
-Total: 198 codes.
+Total: 199 codes.

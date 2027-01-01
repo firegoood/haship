@@ -97,6 +97,11 @@ var (
 		return runCmdTimeout(10*time.Minute, "bash", argv...)
 	}
 	jafarHTTPClient = &http.Client{Timeout: 5 * time.Minute}
+
+	// Extraction limits (vars so tests can lower them): a tar.gz can expand
+	// far beyond the 128 MiB compressed upload cap.
+	jafarMaxExtractFile  = int64(128 << 20) // per file
+	jafarMaxExtractTotal = int64(512 << 20) // whole bundle
 )
 
 const (
@@ -438,6 +443,7 @@ func extractJafarTarGz(tarPath, destDir string) error {
 	}
 	defer gzr.Close()
 	tr := tar.NewReader(gzr)
+	var total int64
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -457,6 +463,12 @@ func extractJafarTarGz(tarPath, destDir string) error {
 				return err
 			}
 		case tar.TypeReg:
+			if hdr.Size < 0 || hdr.Size > jafarMaxExtractFile {
+				return fmt.Errorf("jafar bundle file %s exceeds the %d byte limit", hdr.Name, jafarMaxExtractFile)
+			}
+			if total > jafarMaxExtractTotal-hdr.Size {
+				return fmt.Errorf("jafar bundle exceeds the %d byte extraction limit", jafarMaxExtractTotal)
+			}
 			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 				return err
 			}
@@ -464,11 +476,18 @@ func extractJafarTarGz(tarPath, destDir string) error {
 			if err != nil {
 				return err
 			}
-			if _, err := io.Copy(out, tr); err != nil {
-				_ = out.Close()
-				return err
-			}
+			n, copyErr := io.Copy(out, io.LimitReader(tr, jafarMaxExtractFile+1))
 			_ = out.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			if n > jafarMaxExtractFile {
+				return fmt.Errorf("jafar bundle file %s exceeds the %d byte limit", hdr.Name, jafarMaxExtractFile)
+			}
+			total += n
+			if total > jafarMaxExtractTotal {
+				return fmt.Errorf("jafar bundle exceeds the %d byte extraction limit", jafarMaxExtractTotal)
+			}
 			if strings.HasSuffix(target, ".sh") {
 				_ = os.Chmod(target, 0755)
 			}

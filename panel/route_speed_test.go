@@ -10,11 +10,11 @@ import (
 
 func TestChooseDialVerdict(t *testing.T) {
 	cases := []struct {
-		name                   string
-		faster, active, mode   string
-		fasterScore, curScore  float64
-		fresh                  bool
-		want                   string
+		name                  string
+		faster, active, mode  string
+		fasterScore, curScore float64
+		fresh                 bool
+		want                  string
 	}{
 		{"running tunnel keeps active without 1.5x gain", "public", "gre", "auto", 100, 80, false, "gre"},
 		{"running tunnel moves on clear gain", "public", "gre", "auto", 130, 80, false, "public"},

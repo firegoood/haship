@@ -98,7 +98,7 @@ Request and response bodies are defined by the handlers named below in `panel/`.
 | `POST` | `/api/limits` | session + CSRF | `handleLimitsPost` |
 | `POST` | `/api/link-name` | session + CSRF | `handleLinkName` |
 | `POST` | `/api/login` | none | `handleLogin` |
-| `POST` | `/api/logout` | none | `handleLogout` |
+| `POST` | `/api/logout` | session + CSRF | `handleLogout` |
 | `GET` | `/api/logs` | session | `handleLogs` |
 | `GET` | `/api/metrics-token` | session | `handleMetricsTokenGet` |
 | `POST` | `/api/metrics-token` | session + CSRF | `handleMetricsTokenPost` |
@@ -200,7 +200,7 @@ Request and response bodies are defined by the handlers named below in `panel/`.
 | `GET` | `/api/version` | session | `handleVersion` |
 | `GET` | `/api/watchdog` | session | `handleWatchdogGet` |
 | `POST` | `/api/watchdog` | session + CSRF | `handleWatchdogPost` |
-| `GET` | `/api/watchdog/backup-download` | session | `handleBackupDownload` |
+| `GET` | `/api/watchdog/backup-download` | session + CSRF | `handleBackupDownload` |
 | `POST` | `/api/watchdog/backup-download` | session + CSRF | `handleBackupDownload` |
 | `GET` | `/api/xray` | session | `handleXrayGet` |
 | `POST` | `/api/xray` | session + CSRF | `handleXrayPost` |

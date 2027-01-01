@@ -241,6 +241,7 @@ var errCatalog = map[string]errInfo{
 	"E-ACCESS-01": {400, "bad access-settings request", "Send current_password plus at least one of port, username, base_path."},
 	"E-ACCESS-02": {401, "current password is incorrect", "Verify your current password before changing access settings."},
 	"E-ACCESS-03": {409, "port conflict detected", "The requested port is reserved or used by a tunnel/proxy. Pick a free port."},
+	"E-ACCESS-04": {500, "panel restart failed", "Access settings were saved, but gre-panel could not be restarted automatically. Restart it manually (systemctl restart gre-panel) and reopen the new address."},
 	// watchdog & backup
 	"E-WD-01": {400, "bad watchdog request", "Check request parameters and try again."},
 	"E-WD-02": {502, "telegram alert failed", "Verify bot token, chat ID, and selected route."},

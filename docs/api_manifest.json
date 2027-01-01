@@ -939,7 +939,7 @@
     {
       "method": "POST",
       "path": "/api/logout",
-      "auth": "none",
+      "auth": "session + CSRF",
       "handler": "handleLogout",
       "pro_feature": null,
       "request_fields": []
@@ -2245,7 +2245,7 @@
     {
       "method": "GET",
       "path": "/api/watchdog/backup-download",
-      "auth": "session",
+      "auth": "session + CSRF",
       "handler": "handleBackupDownload",
       "pro_feature": null,
       "request_fields": [
@@ -3244,6 +3244,11 @@
       "http": 409,
       "message": "port conflict detected",
       "fix": "The requested port is reserved or used by a tunnel/proxy. Pick a free port."
+    },
+    "E-ACCESS-04": {
+      "http": 500,
+      "message": "panel restart failed",
+      "fix": "Access settings were saved, but gre-panel could not be restarted automatically. Restart it manually (systemctl restart gre-panel) and reopen the new address."
     },
     "E-WD-01": {
       "http": 400,

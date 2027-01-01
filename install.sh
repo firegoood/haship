@@ -133,9 +133,9 @@ echo -e "\033[0;33m[*] Downloading core manager script...\033[0m"
 # canonical GitHub copy was reachable, or when two different mirror hosts
 # served byte-identical content. HASHEM_SHA256=<hex> pins the exact script;
 # HASHEM_ALLOW_UNVERIFIED=1 is the explicit (unsafe) opt-out.
-# The author's own mirror (pdnczone.com/dl/, a pass-through to GitHub) is
-# first-party and trusted like GitHub itself. This fork's own releases are
-# on firegoood/haship, so the primary copy comes from there.
+# This fork's own releases are on firegoood/haship, so the primary copy comes
+# from there. HASHEM_INSTALL_FIRST_PARTY may name an optional first-party
+# mirror (trusted like the primary); it is only added when non-empty.
 PRIMARY="https://raw.githubusercontent.com/firegoood/haship/main/hashem.sh"
 FIRST_PARTY=""
 if [[ -n "${HASHEM_INSTALL_URLS:-}" ]]; then
@@ -143,9 +143,11 @@ if [[ -n "${HASHEM_INSTALL_URLS:-}" ]]; then
     PRIMARY="${URLS[0]}"
     FIRST_PARTY="${HASHEM_INSTALL_FIRST_PARTY:-}"
 else
-    URLS=(
-        "$PRIMARY"
-        "$FIRST_PARTY"
+    URLS=("$PRIMARY")
+    if [[ -n "$FIRST_PARTY" ]]; then
+        URLS+=("$FIRST_PARTY")
+    fi
+    URLS+=(
         "https://mirror.ghproxy.com/$PRIMARY"
         "https://ghproxy.net/$PRIMARY"
         "https://fastly.jsdelivr.net/gh/firegoood/haship@main/hashem.sh"
@@ -183,7 +185,7 @@ fetch_verified() {
 
 if ! SCRIPT_SHA=$(fetch_verified "$TMP/hashem.sh"); then
     echo "Error: could not obtain a verified hashem.sh." >&2
-    echo "       GitHub and pdnczone.com were unreachable and no two mirrors agreed. Retry later," >&2
+    echo "       GitHub and the configured mirrors were unreachable or no two mirrors agreed. Retry later," >&2
     echo "       pin a known hash with HASHEM_SHA256=<sha256>, or (unsafe) set HASHEM_ALLOW_UNVERIFIED=1." >&2
     exit 1
 fi

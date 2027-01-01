@@ -29,7 +29,7 @@ url_host() { basename "$(dirname "${1#file://}")"; }
 run "file://$T/a/hashem.sh" "file://$T/c/hashem.sh"; chk "canonical copy trusted" $? 0
 chk "canonical content" "$(cat "$T/out")" "${good%$'\n'}"
 run "file://$T/missing/hashem.sh" "file://$T/c/hashem.sh"; chk "lone mirror refused" $? 1
-# the author's own mirror (pdnczone.com) is trusted like the canonical copy
+# an optional first-party mirror (HASHEM_INSTALL_FIRST_PARTY) is trusted like the canonical copy
 FIRST_PARTY="file://$T/b/hashem.sh"
 run "file://$T/missing/hashem.sh" "file://$T/b/hashem.sh" "file://$T/c/hashem.sh"; chk "first-party mirror trusted" $? 0
 chk "first-party content" "$(cat "$T/out")" "${good%$'\n'}"

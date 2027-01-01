@@ -207,6 +207,44 @@ func TestCSRFMiddleware(t *testing.T) {
 	if !handlerCalled || rec.Code != http.StatusOK {
 		t.Fatalf("/api/login should be exempt from CSRF check, got called=%v code=%d", handlerCalled, rec.Code)
 	}
+
+	// 7. Logout is a state change: it must carry the CSRF token too.
+	handlerCalled = false
+	logoutNoCSRF := httptest.NewRequest("POST", "/api/logout", strings.NewReader(`{}`))
+	logoutNoCSRF.AddCookie(&http.Cookie{Name: "gre_session", Value: sessionTok})
+	rec = httptest.NewRecorder()
+	wrapped(rec, logoutNoCSRF)
+	if handlerCalled || rec.Code != http.StatusForbidden {
+		t.Fatalf("POST /api/logout without CSRF token should return 403, got called=%v code=%d", handlerCalled, rec.Code)
+	}
+	handlerCalled = false
+	logoutOK := httptest.NewRequest("POST", "/api/logout", strings.NewReader(`{}`))
+	logoutOK.AddCookie(&http.Cookie{Name: "gre_session", Value: sessionTok})
+	logoutOK.Header.Set("X-CSRF-Token", validCSRF)
+	rec = httptest.NewRecorder()
+	wrapped(rec, logoutOK)
+	if !handlerCalled || rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/logout with valid CSRF should succeed, got called=%v code=%d", handlerCalled, rec.Code)
+	}
+
+	// 8. GET backup download forces a file response: require CSRF there too.
+	handlerCalled = false
+	backupNoCSRF := httptest.NewRequest("GET", "/api/watchdog/backup-download?f=x", nil)
+	backupNoCSRF.AddCookie(&http.Cookie{Name: "gre_session", Value: sessionTok})
+	rec = httptest.NewRecorder()
+	wrapped(rec, backupNoCSRF)
+	if handlerCalled || rec.Code != http.StatusForbidden {
+		t.Fatalf("GET backup-download without CSRF token should return 403, got called=%v code=%d", handlerCalled, rec.Code)
+	}
+	handlerCalled = false
+	backupOK := httptest.NewRequest("GET", "/api/watchdog/backup-download?f=x", nil)
+	backupOK.AddCookie(&http.Cookie{Name: "gre_session", Value: sessionTok})
+	backupOK.Header.Set("X-CSRF-Token", validCSRF)
+	rec = httptest.NewRecorder()
+	wrapped(rec, backupOK)
+	if !handlerCalled || rec.Code != http.StatusOK {
+		t.Fatalf("GET backup-download with valid CSRF should succeed, got called=%v code=%d", handlerCalled, rec.Code)
+	}
 }
 
 func TestHandlePasswordSecurity(t *testing.T) {

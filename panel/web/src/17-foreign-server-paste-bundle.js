@@ -186,7 +186,7 @@ async function loadWatchdog() {
         });
         bList.querySelectorAll('[data-dl]').forEach(btn => {
           btn.onclick = () => {
-            download('/api/watchdog/backup-download?f=' + encodeURIComponent(btn.dataset.dl));
+            download('/api/watchdog/backup-download?f=' + encodeURIComponent(btn.dataset.dl), 'POST');
           };
         });
         bList.querySelectorAll('[data-rst]').forEach(btn => {

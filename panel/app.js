@@ -241,10 +241,21 @@ async function api(path, body, method) {
 }
 // download saves what path answers. In a node's view it is fetched, so an
 // error is a message and the view stays (navigating the frame would replace it).
-async function download(path) {
+// method defaults to GET; the encrypted backup download uses POST + CSRF.
+async function download(path, method) {
   try {
     if (NV) await NV_READY;
-    const r = await fetch(at(path), { cache: 'no-store' });
+    const httpMethod = method || 'GET';
+    const headers = {};
+    if (httpMethod !== 'GET') {
+      const csrf = getCSRFToken();
+      if (csrf) headers['X-CSRF-Token'] = csrf;
+    }
+    const r = await fetch(at(path), {
+      method: httpMethod,
+      headers: Object.keys(headers).length ? headers : undefined,
+      cache: 'no-store',
+    });
     if (!r.ok) {
       let msg = r.statusText;
       try { const j = await r.json(); msg = (j.error_code ? '[' + j.error_code + '] ' : '') + (j.error || msg); } catch (_) { /* not JSON */ }
@@ -8026,7 +8037,7 @@ async function loadWatchdog() {
         });
         bList.querySelectorAll('[data-dl]').forEach(btn => {
           btn.onclick = () => {
-            download('/api/watchdog/backup-download?f=' + encodeURIComponent(btn.dataset.dl));
+            download('/api/watchdog/backup-download?f=' + encodeURIComponent(btn.dataset.dl), 'POST');
           };
         });
         bList.querySelectorAll('[data-rst]').forEach(btn => {

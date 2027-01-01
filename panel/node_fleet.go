@@ -609,7 +609,7 @@ func nodeBackupPull(ctx context.Context, id int) (string, error) {
 	if _, err := os.Stat(filepath.Join(dir, newest.Name)); err == nil {
 		return "", nil // kept already
 	}
-	st, body, err := nodeAPIFn(ctx, id, http.MethodGet, "/api/watchdog/backup-download?f="+url.QueryEscape(newest.Name), nil)
+	st, body, err := nodeAPIFn(ctx, id, http.MethodPost, "/api/watchdog/backup-download?f="+url.QueryEscape(newest.Name), nil)
 	if err != nil {
 		return "", err
 	}

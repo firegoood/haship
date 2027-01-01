@@ -40,9 +40,10 @@ const (
 
 // handlePeerSpeed is the Iran panel's end of the route speed test. It is
 // mounted under /_hp (requireTunnelSecretHidden) and never listed in the API.
-//   op=ping     small JSON answer for the round trip
-//   op=download stream `bytes` bytes (capped) to the foreign panel
-//   op=upload   read and discard the request body (capped)
+//
+//	op=ping     small JSON answer for the round trip
+//	op=download stream `bytes` bytes (capped) to the foreign panel
+//	op=upload   read and discard the request body (capped)
 func handlePeerSpeed(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Query().Get("op") {
 	case "download":

@@ -516,7 +516,7 @@ func tgBackups(c tgBotConfig, usr *tgBotUser, key string, idx int, arg string) t
 			if !usr.admin() {
 				return tgScreen{Text: tgT(c, "⛔ فقط ادمین.", "⛔ Admins only."), Keys: back}
 			}
-			code, data, err := tgAPI(usr, http.MethodGet, "/api/watchdog/backup-download?f="+url.QueryEscape(f), nil)
+			code, data, err := tgAPI(usr, http.MethodPost, "/api/watchdog/backup-download?f="+url.QueryEscape(f), nil)
 			if err == nil && code >= 300 {
 				err = fmt.Errorf("%s", tgAPIErrText(code, data))
 			}

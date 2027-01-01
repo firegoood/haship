@@ -9,6 +9,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -200,6 +201,9 @@ func handleAccessPost(w http.ResponseWriter, r *http.Request) {
 	})
 	go func() {
 		time.Sleep(500 * time.Millisecond)
-		_ = accessRestarter()
+		if err := accessRestarter(); err != nil {
+			log.Printf("access: panel restart failed: %v", err)
+			recordError("E-ACCESS-04", "POST /api/access restart", "access settings saved but gre-panel restart failed: "+err.Error())
+		}
 	}()
 }

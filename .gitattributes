@@ -1,2 +1,24 @@
+# Keep every text file LF on every platform (Windows core.autocrlf=true would
+# otherwise turn shebangs into "#!/bin/bash\r" and make gofmt flag the tree).
+* text=auto eol=lf
+*.sh text eol=lf
+
+# Binary assets are never normalized.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.gz binary
+*.zip binary
+*.tar binary
+*.pdf binary
+
+# Generated bundles that GitHub should collapse in diffs.
 hashem.sh linguist-generated=true
 panel/app.js linguist-generated=true

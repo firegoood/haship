@@ -24,8 +24,9 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "stable"
+          go-version-file: panel/go.mod
           check-latest: true
+          cache-dependency-path: panel/go.sum
 
       - name: Build gre-panel (amd64 + arm64)
         run: |
@@ -75,19 +76,20 @@ jobs:
 
       # NX Panel addon (docs/NX_ADDON.md): a v* release carries the manifest,
       # install.sh and a SHA256SUMS that the panel checks against its signature.
-      # A problem here only leaves the NX files out: the release itself goes on.
+      # A bad manifest fails the tag build instead of silently publishing a
+      # release without the NX addon files.
       - name: NX addon files (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           want="${VER#v}"
           got=$(python3 -c 'import json; print(json.load(open("nx-addon.json"))["version"])')
           if [ "$got" != "$want" ]; then
-            echo "::warning::nx-addon.json version is $got, the tag is $VER: no NX files in this release (bump and sign it in the release commit)"
-            exit 0
+            echo "::error::nx-addon.json version is $got, the tag is $VER: bump and sign it in the release commit"
+            exit 1
           fi
           if ! cmp -s nx-addon.json panel/nx-addon.json || ! go run github.com/nx-panel/addon-kit/cmd/nx-addon@v0.6.0 check nx-addon.json; then
-            echo "::warning::nx-addon.json fails NX's check: no NX files in this release"
-            exit 0
+            echo "::error::nx-addon.json fails NX's check (or differs from panel/nx-addon.json): bump and sign it in the release commit"
+            exit 1
           fi
           cp install.sh nx-addon.json panel/dist/
           cd panel

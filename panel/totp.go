@@ -142,7 +142,10 @@ func checkSecondFactor(code string) bool {
 	if code == "" {
 		return false
 	}
-	if verifyTOTP(cfg.TOTPSecret, code, timeNow(), true) {
+	mu.Lock()
+	secret := cfg.TOTPSecret
+	mu.Unlock()
+	if verifyTOTP(secret, code, timeNow(), true) {
 		return true
 	}
 	mu.Lock()

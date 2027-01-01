@@ -80,7 +80,11 @@ install_xray_core() {
         *) echo -e "${RED}[!] The Xray tunnel supports amd64 and arm64 only (this is ${FRP_ARCH}).${NC}"; return 1 ;;
     esac
     local WANT_SHA GOT_SHA TMP_DIR
-    eval "WANT_SHA=\${XRAY_SHA256_${FRP_ARCH}}"
+    case "$FRP_ARCH" in
+        amd64) WANT_SHA="$XRAY_SHA256_amd64" ;;
+        arm64) WANT_SHA="$XRAY_SHA256_arm64" ;;
+        *) WANT_SHA="" ;;
+    esac
     TMP_DIR=$(mktemp -d)
     local URL="https://github.com/XTLS/Xray-core/releases/download/${DEFAULT_XRAY_VERSION}/Xray-linux-${ZIP_ARCH}.zip"
     echo -e "${CYAN}[*] Downloading Xray-core ${DEFAULT_XRAY_VERSION} (${FRP_ARCH})...${NC}"
